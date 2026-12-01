@@ -1,0 +1,100 @@
+<!doctype html>
+<html lang="pt-BR">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>HoraCerta Gestão</title>
+    <link rel="manifest" href="./manifest.webmanifest" />
+    <meta name="theme-color" content="#0f4c5c" />
+    <style>
+      :root {
+        --cor-primaria: #0f4c5c;
+        --cor-destaque: #15803d;
+        --fundo-app: #f8fafc;
+        --fundo-card: #ffffff;
+        --texto-principal: #0f172a;
+        --texto-suave: #475569;
+        --borda-suave: #e2e8f0;
+      }
+      * { box-sizing: border-box; }
+      body {
+        margin: 0;
+        font-family: system-ui, -apple-system, sans-serif;
+        background: var(--fundo-app);
+        color: var(--texto-principal);
+      }
+      header {
+        background: var(--cor-primaria);
+        color: #ffffff;
+        padding: 14px 16px;
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 12px;
+      }
+      main {
+        max-width: 920px;
+        margin: 0 auto;
+        padding: 16px;
+        display: grid;
+        gap: 16px;
+      }
+      .card {
+        background: var(--fundo-card);
+        border: 1px solid var(--borda-suave);
+        border-radius: 12px;
+        padding: 16px;
+      }
+      .btn {
+        background: var(--cor-destaque);
+        color: #ffffff;
+        border: none;
+        border-radius: 8px;
+        padding: 10px 14px;
+        font-weight: 600;
+        cursor: pointer;
+      }
+      .btn-secundario {
+        background: transparent;
+        color: var(--texto-principal);
+        border: 1px solid var(--borda-suave);
+      }
+      .btn:disabled {
+        opacity: 0.55;
+        cursor: not-allowed;
+      }
+      .grid-2 {
+        display: grid;
+        grid-template-columns: repeat(auto-fit, minmax(260px, 1fr));
+        gap: 12px;
+      }
+      .oculto { display: none !important; }
+      input, select, button { font-size: 15px; }
+      input, select {
+        width: 100%;
+        padding: 10px;
+        border: 1px solid var(--borda-suave);
+        border-radius: 8px;
+        background: #ffffff;
+      }
+    </style>
+  </head>
+  <body>
+    <header id="topo-unidade">
+      <div style="display:flex;align-items:center;gap:10px;">
+        <img id="logo-unidade" alt="Logo da unidade" width="40" height="40" style="border-radius:8px;background:#fff;" />
+        <div>
+          <strong id="nome-unidade">HoraCerta Gestão</strong>
+          <div id="subtitulo-unidade" style="font-size:12px;opacity:.9;">Agendamento e operação</div>
+        </div>
+      </div>
+      <button id="btn-alternar-visao" class="btn btn-secundario" style="color:#fff;border-color:rgba(255,255,255,.35);">
+        Acesso Equipe / ADM
+      </button>
+    </header>
+
+    <main id="app-root"></main>
+
+    <script type="module" src="./src/app.js"></script>
+  </body>
+</html>
