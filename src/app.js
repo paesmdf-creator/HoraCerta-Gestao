@@ -3,6 +3,7 @@ import {
   calcularTotaisServicos,
   gerarBlocos30Min,
   horarioOcupado,
+  obterDataLocalIso,
   tocarAlertaSolicitacao
 } from "./utils/agenda.js";
 import { aplicarTemaUnidade, gerarLogoDataUrl } from "./utils/branding.js";
@@ -10,24 +11,31 @@ import {
   construirLinksDivulgacao,
   construirLinkWhatsappRetorno,
   construirUrlBaseUnidade,
-  gerarQrMatrixSvg
+  gerarQrCodeDataUrl,
+  gerarQrFallbackSvg
 } from "./utils/divulgacao.js";
 import {
   atualizarEstilizacaoUnidade,
   atualizarQuantidadeInsumo,
+  atualizarStatusAgendamentoUnidade,
+  atualizarStatusProfissionalUnidade,
   buscarUnidadePorSlug,
   criarSolicitacaoCliente,
+  inserirProfissionalUnidade,
   listarAgendamentosDia,
+  listarAgendamentosMes,
+  listarFechamentosCaixaUnidade,
   listarInsumos,
-  listarProfissionaisAtivos,
-  listarServicosAtivos
+  listarProfissionaisUnidade,
+  listarServicosAtivos,
+  registrarFechamentoCaixaUnidade
 } from "./services/horacertaService.js";
 
 const CHAVE_ADM_GERAL = "HORACERTA-ADM";
 const params = new URLSearchParams(window.location.search);
 const slugUnidade = params.get("unidade") || "demo-unidade";
 const codigoAtendenteLink = params.get("atendente") || "";
-const hojeIso = new Date().toISOString().slice(0, 10);
+const hojeIso = obterDataLocalIso(new Date());
 const mesAtualIso = hojeIso.slice(0, 7);
 
 const estado = {
@@ -41,8 +49,11 @@ const estado = {
   agendamentosClienteDia: [],
   ultimoLinkRetornoCliente: "",
   dataFiltroAgenda: hojeIso,
+  profissionalFiltroAgenda: "todos",
   mesFiltroFinanceiro: mesAtualIso,
   agendamentosMes: [],
+  fechamentosCaixa: [],
+  qrCache: {},
   todosProfissionais: [],
   salvando: false,
   erroConexao: "",
@@ -116,6 +127,10 @@ function formatarHoraLocal(isoString) {
   return d.toLocaleTimeString("pt-BR", { hour: "2-digit", minute: "2-digit" });
 }
 
+function obterPlanoAtivo() {
+  return PLANOS_HORACERTA[estado.unidade.plano_faixa] || PLANOS_HORACERTA["1_a_2"];
+}
+
 function obterPinesFuncionarios() {
   try {
     return JSON.parse(localStorage.getItem(`horacerta_pines_${estado.unidade.slug}`) || "{}");
@@ -128,6 +143,60 @@ function salvarPinFuncionario(profissionalId, pin) {
   const atual = obterPinesFuncionarios();
   atual[profissionalId] = String(pin).trim();
   localStorage.setItem(`horacerta_pines_${estado.unidade.slug}`, JSON.stringify(atual));
+}
+
+function obterFechamentosLocais() {
+  try {
+    return JSON.parse(
+      localStorage.getItem(`horacerta_fechamentos_${estado.unidade.slug}`) || "[]"
+    );
+  } catch {
+    return [];
+  }
+}
+
+function salvarFechamentoLocal(item) {
+  const atual = obterFechamentosLocais();
+  atual.unshift(item);
+  const limitado = atual.slice(0, 15);
+  localStorage.setItem(
+    `horacerta_fechamentos_${estado.unidade.slug}`,
+    JSON.stringify(limitado)
+  );
+  return limitado;
+}
+
+async function prepararQrCodesVisiveis() {
+  const cor = estado.unidade.cor_primaria || "#0f172a";
+  const alvos = [construirUrlBaseUnidade(estado.unidade.slug)];
+
+  if (estado.funcionarioLogado?.codigo_link) {
+    alvos.push(
+      construirUrlBaseUnidade(estado.unidade.slug, estado.funcionarioLogado.codigo_link)
+    );
+  }
+
+  for (const prof of estado.todosProfissionais || []) {
+    if (prof.codigo_link) {
+      alvos.push(construirUrlBaseUnidade(estado.unidade.slug, prof.codigo_link));
+    }
+  }
+
+  const unicos = [...new Set(alvos)];
+  await Promise.all(
+    unicos.map(async (link) => {
+      const chave = `${link}__${cor}`;
+      if (!estado.qrCache[chave]) {
+        estado.qrCache[chave] = await gerarQrCodeDataUrl(link, 140, cor);
+      }
+    })
+  );
+}
+
+function lerQrEmCache(link) {
+  const cor = estado.unidade.cor_primaria || "#0f172a";
+  const chave = `${link}__${cor}`;
+  return estado.qrCache[chave] || gerarQrFallbackSvg(link, 140, cor);
 }
 
 function assinarRealtimeAgendamentos(unidadeId) {
@@ -148,50 +217,20 @@ function assinarRealtimeAgendamentos(unidadeId) {
         filter: `unidade_id=eq.${unidadeId}`
       },
       async (payload) => {
+        if (payload?.new?.unidade_id !== unidadeId) return;
         tocarAlertaSolicitacao();
         const clienteNome = payload?.new?.cliente_nome || "Cliente";
-        estado.avisoSistema = `Nova solicitação prévia de agendamento de ${clienteNome}! Confirme ou recuse na planilha.`;
-        estado.agendamentos = await listarAgendamentosDia(unidadeId, estado.dataFiltroAgenda);
-        await carregarAgendamentosMes(unidadeId, estado.mesFiltroFinanceiro);
+        estado.avisoSistema = `Nova solicitação prévia de ${clienteNome}! Confirme ou recuse na planilha.`;
+        [estado.agendamentos, estado.agendamentosClienteDia, estado.agendamentosMes] =
+          await Promise.all([
+            listarAgendamentosDia(unidadeId, estado.dataFiltroAgenda),
+            listarAgendamentosDia(unidadeId, estado.dataAgendamentoCliente),
+            listarAgendamentosMes(unidadeId, estado.mesFiltroFinanceiro)
+          ]);
         render();
       }
     )
     .subscribe();
-}
-
-async function carregarAgendamentosMes(unidadeId, anoMes) {
-  if (!supabase || !unidadeId || unidadeId === "demo") {
-    estado.agendamentosMes = estado.agendamentos || [];
-    return;
-  }
-  const [ano, mes] = anoMes.split("-").map(Number);
-  const ultimoDia = new Date(Date.UTC(ano, mes, 0)).getUTCDate();
-  const inicio = `${anoMes}-01T00:00:00.000Z`;
-  const fim = `${anoMes}-${String(ultimoDia).padStart(2, "0")}T23:59:59.999Z`;
-
-  const { data, error } = await supabase
-    .from("agendamentos")
-    .select("*")
-    .eq("unidade_id", unidadeId)
-    .gte("data_hora_inicio", inicio)
-    .lte("data_hora_inicio", fim)
-    .order("data_hora_inicio");
-
-  if (!error) estado.agendamentosMes = data || [];
-}
-
-async function carregarTodosProfissionais(unidadeId) {
-  if (!supabase || !unidadeId || unidadeId === "demo") {
-    estado.todosProfissionais = estado.profissionais || [];
-    return;
-  }
-  const { data, error } = await supabase
-    .from("profissionais")
-    .select("*")
-    .eq("unidade_id", unidadeId)
-    .order("nome");
-
-  if (!error) estado.todosProfissionais = data || [];
 }
 
 async function carregarDados(dataAgenda = estado.dataFiltroAgenda) {
@@ -228,25 +267,31 @@ async function carregarDados(dataAgenda = estado.dataFiltroAgenda) {
     }
     aplicarTemaUnidade(estado.unidade);
 
-    const [servicos, profissionais, agendamentos] = await Promise.all([
-      listarServicosAtivos(estado.unidade.id),
-      listarProfissionaisAtivos(estado.unidade.id),
-      listarAgendamentosDia(estado.unidade.id, dataAgenda)
-    ]);
+    const [servicos, profissionaisAtivos, todosProf, agendamentos, agendamentosMes, fechamentosBanco] =
+      await Promise.all([
+        listarServicosAtivos(estado.unidade.id),
+        listarProfissionaisUnidade(estado.unidade.id, true),
+        listarProfissionaisUnidade(estado.unidade.id, false),
+        listarAgendamentosDia(estado.unidade.id, dataAgenda),
+        listarAgendamentosMes(estado.unidade.id, estado.mesFiltroFinanceiro),
+        listarFechamentosCaixaUnidade(estado.unidade.id)
+      ]);
 
     estado.servicos = servicos || [];
-    estado.profissionais = profissionais || [];
+    estado.profissionais = profissionaisAtivos || [];
+    estado.todosProfissionais = todosProf || [];
     estado.agendamentos = agendamentos || [];
+    estado.agendamentosMes = agendamentosMes || [];
+
+    const locaisFech = obterFechamentosLocais();
+    estado.fechamentosCaixa = fechamentosBanco.length ? fechamentosBanco : locaisFech;
+
     estado.agendamentosClienteDia =
       estado.dataAgendamentoCliente === dataAgenda
         ? estado.agendamentos
         : await listarAgendamentosDia(estado.unidade.id, estado.dataAgendamentoCliente);
 
-    await Promise.all([
-      carregarTodosProfissionais(estado.unidade.id),
-      carregarAgendamentosMes(estado.unidade.id, estado.mesFiltroFinanceiro)
-    ]);
-
+    await prepararQrCodesVisiveis();
     assinarRealtimeAgendamentos(estado.unidade.id);
   } catch (err) {
     console.error("Erro ao carregar dados:", err);
@@ -267,7 +312,8 @@ function renderVisaoCliente() {
   const linkUnidadeAtual = construirUrlBaseUnidade(estado.unidade.slug, codigoAtendenteLink);
   const whatsSalvarContato = construirLinkWhatsappRetorno({
     nomeUnidade: estado.unidade.nome,
-    nomeProfissional: profissionalPreSelecionado && codigoAtendenteLink ? profissionalPreSelecionado.nome : "",
+    nomeProfissional:
+      profissionalPreSelecionado && codigoAtendenteLink ? profissionalPreSelecionado.nome : "",
     linkAgendamento: linkUnidadeAtual
   });
 
@@ -425,8 +471,7 @@ function renderVisaoCliente() {
     try {
       const fimDate = new Date(new Date(inicioIso).getTime() + totais.duracaoTotalMinutos * 60000);
       const contatoCliente = document.getElementById("cli-contato").value.trim();
-      await criarSolicitacaoCliente({
-        unidade_id: estado.unidade.id,
+      await criarSolicitacaoCliente(estado.unidade.id, {
         profissional_id: profissionalId,
         cliente_nome: document.getElementById("cli-nome").value.trim(),
         cliente_contato: contatoCliente || null,
@@ -449,14 +494,13 @@ function renderVisaoCliente() {
         linkAgendamento: linkDiretoProf
       });
 
-      estado.agendamentosClienteDia = await listarAgendamentosDia(
-        estado.unidade.id,
-        estado.dataAgendamentoCliente
-      );
+      [estado.agendamentosClienteDia, estado.agendamentosMes] = await Promise.all([
+        listarAgendamentosDia(estado.unidade.id, estado.dataAgendamentoCliente),
+        listarAgendamentosMes(estado.unidade.id, estado.mesFiltroFinanceiro)
+      ]);
       if (estado.dataFiltroAgenda === estado.dataAgendamentoCliente) {
         estado.agendamentos = estado.agendamentosClienteDia;
       }
-      await carregarAgendamentosMes(estado.unidade.id, estado.mesFiltroFinanceiro);
       render();
       document.getElementById("msg-cliente").textContent = "Solicitação enviada para confirmação.";
     } catch (err) {
@@ -547,7 +591,7 @@ function renderTelaAutenticacaoInterna() {
   selectPerfil.addEventListener("change", atualizarCamposLogin);
   atualizarCamposLogin();
 
-  document.getElementById("form-acesso-interno").addEventListener("submit", (e) => {
+  document.getElementById("form-acesso-interno").addEventListener("submit", async (e) => {
     e.preventDefault();
     const perfil = selectPerfil.value;
     const credencial = inputCred.value.trim();
@@ -559,6 +603,7 @@ function renderTelaAutenticacaoInterna() {
         estado.usuarioAutenticado = "ADM Geral";
         estado.funcionarioLogado = null;
         estado.abaInterna = "planos";
+        await prepararQrCodesVisiveis();
         render();
         return;
       }
@@ -574,6 +619,7 @@ function renderTelaAutenticacaoInterna() {
         estado.usuarioAutenticado = credencial;
         estado.funcionarioLogado = null;
         estado.abaInterna = "agenda";
+        await prepararQrCodesVisiveis();
         render();
         return;
       }
@@ -602,6 +648,7 @@ function renderTelaAutenticacaoInterna() {
     estado.funcionarioLogado = profEscolhido;
     estado.usuarioAutenticado = profEscolhido.nome;
     estado.abaInterna = "agenda";
+    await prepararQrCodesVisiveis();
     render();
   });
 }
@@ -640,10 +687,12 @@ function renderGraficoBarrasSvg(titulo, itens) {
 }
 
 function renderAbaAgenda() {
-  const baseAgendamentos =
-    estado.nivelAcesso === "funcionario" && estado.funcionarioLogado
-      ? estado.agendamentos.filter((a) => a.profissional_id === estado.funcionarioLogado.id)
-      : estado.agendamentos;
+  const ehFuncionario = estado.nivelAcesso === "funcionario" && estado.funcionarioLogado;
+  const baseAgendamentos = ehFuncionario
+    ? estado.agendamentos.filter((a) => a.profissional_id === estado.funcionarioLogado.id)
+    : estado.profissionalFiltroAgenda !== "todos"
+    ? estado.agendamentos.filter((a) => String(a.profissional_id) === String(estado.profissionalFiltroAgenda))
+    : estado.agendamentos;
 
   const linhas = baseAgendamentos.length
     ? baseAgendamentos
@@ -681,45 +730,57 @@ function renderAbaAgenda() {
         .join("")
     : `<tr><td colspan="7" style="padding:12px;color:var(--texto-suave);">Nenhum agendamento para ${estado.dataFiltroAgenda}.</td></tr>`;
 
-  const cartaoQrFuncionario =
-    estado.nivelAcesso === "funcionario" && estado.funcionarioLogado
-      ? (() => {
-          const linkFunc = construirUrlBaseUnidade(
-            estado.unidade.slug,
-            estado.funcionarioLogado.codigo_link || ""
-          );
-          const qrFunc = gerarQrMatrixSvg(linkFunc, 140, estado.unidade.cor_primaria || "#0f172a");
-          const whatsFunc = construirLinkWhatsappRetorno({
-            nomeUnidade: estado.unidade.nome,
-            nomeProfissional: estado.funcionarioLogado.nome,
-            linkAgendamento: linkFunc
-          });
-          return `
-            <div style="display:flex;align-items:center;gap:14px;flex-wrap:wrap;padding:12px;margin-bottom:14px;border:1px solid var(--borda-suave);border-radius:10px;background:#f8fafc;">
-              <img src="${qrFunc}" alt="QR Code do profissional" width="120" height="120" style="border-radius:8px;border:1px solid var(--borda-suave);" />
-              <div style="flex:1;min-width:220px;">
-                <strong>Seu QR Code / Link de Retorno (${estado.funcionarioLogado.nome})</strong>
-                <p style="margin:4px 0 8px;font-size:13px;color:var(--texto-suave);">Mostre o QR Code ou envie no WhatsApp do cliente para ele marcar retornos futuros direto com você.</p>
-                <div style="display:flex;gap:8px;flex-wrap:wrap;">
-                  <a class="btn" href="${whatsFunc}" target="_blank" rel="noopener" style="font-size:13px;padding:7px 12px;">Enviar no WhatsApp</a>
-                  <button type="button" class="btn btn-secundario btn-copiar-link" data-link="${linkFunc}" style="font-size:13px;padding:7px 12px;">Copiar link</button>
-                </div>
+  const cartaoQrFuncionario = ehFuncionario
+    ? (() => {
+        const linkFunc = construirUrlBaseUnidade(
+          estado.unidade.slug,
+          estado.funcionarioLogado.codigo_link || ""
+        );
+        const qrFunc = lerQrEmCache(linkFunc);
+        const whatsFunc = construirLinkWhatsappRetorno({
+          nomeUnidade: estado.unidade.nome,
+          nomeProfissional: estado.funcionarioLogado.nome,
+          linkAgendamento: linkFunc
+        });
+        return `
+          <div style="display:flex;align-items:center;gap:14px;flex-wrap:wrap;padding:12px;margin-bottom:14px;border:1px solid var(--borda-suave);border-radius:10px;background:#f8fafc;">
+            <img src="${qrFunc}" alt="QR Code do profissional" width="120" height="120" style="border-radius:8px;border:1px solid var(--borda-suave);" />
+            <div style="flex:1;min-width:220px;">
+              <strong>Seu QR Code / Link de Retorno (${estado.funcionarioLogado.nome})</strong>
+              <p style="margin:4px 0 8px;font-size:13px;color:var(--texto-suave);">Mostre o QR Code ou envie no WhatsApp do cliente para ele marcar retornos futuros direto com você.</p>
+              <div style="display:flex;gap:8px;flex-wrap:wrap;">
+                <a class="btn" href="${whatsFunc}" target="_blank" rel="noopener" style="font-size:13px;padding:7px 12px;">Enviar no WhatsApp</a>
+                <button type="button" class="btn btn-secundario btn-copiar-link" data-link="${linkFunc}" style="font-size:13px;padding:7px 12px;">Copiar link</button>
               </div>
             </div>
-          `;
-        })()
-      : "";
+          </div>
+        `;
+      })()
+    : "";
 
   return `
     <section class="card">
       ${cartaoQrFuncionario}
       <div style="display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap;margin-bottom:12px;">
         <h3 style="margin:0;">Planilha de Horários ${
-          estado.nivelAcesso === "funcionario" && estado.funcionarioLogado
-            ? `— ${estado.funcionarioLogado.nome}`
-            : ""
+          ehFuncionario ? `— ${estado.funcionarioLogado.nome}` : ""
         }</h3>
         <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
+          ${
+            !ehFuncionario
+              ? `<select id="filtro-prof-agenda" style="width:auto;padding:7px 10px;font-size:13px;">
+                   <option value="todos" ${estado.profissionalFiltroAgenda === "todos" ? "selected" : ""}>Todos os profissionais</option>
+                   ${estado.todosProfissionais
+                     .map(
+                       (p) =>
+                         `<option value="${p.id}" ${
+                           String(estado.profissionalFiltroAgenda) === String(p.id) ? "selected" : ""
+                         }>${p.nome}</option>`
+                     )
+                     .join("")}
+                 </select>`
+              : ""
+          }
           <button type="button" id="btn-testar-som" class="btn btn-secundario" style="padding:7px 12px;font-size:13px;">Testar alerta sonoro</button>
           <label for="filtro-data-agenda" style="font-size:14px;">Data:</label>
           <input type="date" id="filtro-data-agenda" value="${estado.dataFiltroAgenda}" style="width:auto;" />
@@ -747,12 +808,16 @@ function renderAbaAgenda() {
 
 function renderAbaEquipe() {
   const pines = obterPinesFuncionarios();
+  const planoAtual = obterPlanoAtivo();
+  const ativosCount = estado.todosProfissionais.filter((p) => p.ativo !== false).length;
+  const limiteAtingido = ativosCount >= planoAtual.maxProfissionais;
+
   const lista = estado.todosProfissionais.length
     ? estado.todosProfissionais
         .map((p) => {
           const pinAtual = pines[p.id] || p.pin || "1234";
           const linkProf = construirUrlBaseUnidade(estado.unidade.slug, p.codigo_link || "");
-          const qrProf = gerarQrMatrixSvg(linkProf, 110, estado.unidade.cor_primaria || "#0f172a");
+          const qrProf = lerQrEmCache(linkProf);
           const whatsProf = construirLinkWhatsappRetorno({
             nomeUnidade: estado.unidade.nome,
             nomeProfissional: p.nome,
@@ -790,7 +855,21 @@ function renderAbaEquipe() {
 
   return `
     <section class="card">
-      <h3>Cadastro de Funcionários, PIN Individual e QR Code de Retorno</h3>
+      <div style="display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;margin-bottom:8px;">
+        <h3 style="margin:0;">Cadastro de Funcionários, PIN Individual e QR Code de Retorno</h3>
+        <span style="font-size:13px;color:var(--texto-suave);">
+          Ativos no plano (${planoAtual.label}): <strong>${ativosCount}/${
+            planoAtual.maxProfissionais >= 999 ? "Ilimitado" : planoAtual.maxProfissionais
+          }</strong>
+        </span>
+      </div>
+      ${
+        limiteAtingido
+          ? `<p style="margin:0 0 12px;padding:8px 12px;border-radius:8px;background:#fef3c7;color:#92400e;font-size:13px;">
+               Limite de profissionais ativos do plano <strong>${planoAtual.label}</strong> atingido. Desative um profissional ou atualize a faixa do plano para adicionar mais.
+             </p>`
+          : ""
+      }
       <form id="form-novo-profissional" class="grid-2" style="margin-bottom:16px;">
         <div>
           <label>Nome do funcionário</label>
@@ -809,7 +888,7 @@ function renderAbaEquipe() {
           <input type="text" id="prof-pin" required placeholder="Ex.: 1234" value="1234" />
         </div>
         <div style="grid-column:1 / -1;">
-          <button type="submit" class="btn">Cadastrar funcionário e gerar QR/Link</button>
+          <button type="submit" class="btn" ${limiteAtingido ? "disabled" : ""}>Cadastrar funcionário e gerar QR/Link</button>
         </div>
       </form>
       <h4>Equipe cadastrada e links individuais</h4>
@@ -833,7 +912,7 @@ function renderAbaFinanceiro() {
 
   const porDiaMes = {};
   agendamentosMesAtivos.forEach((a) => {
-    const dia = String(a.data_hora_inicio || "").slice(8, 10) || "01";
+    const dia = obterDataLocalIso(new Date(a.data_hora_inicio)).slice(8, 10) || "01";
     porDiaMes[dia] = (porDiaMes[dia] || 0) + Number(a.valor_total || 0);
   });
 
@@ -855,6 +934,19 @@ function renderAbaFinanceiro() {
     { rotulo: "Mês Caixa", valor: totalMesConcluido, cor: "#15803d" },
     { rotulo: "Hoje Caixa", valor: totalDiaConcluido, cor: "#0284c7" }
   ];
+
+  const historicoHtml = estado.fechamentosCaixa.length
+    ? estado.fechamentosCaixa
+        .slice(0, 5)
+        .map(
+          (f) => `
+          <li style="padding:6px 0;border-bottom:1px solid var(--borda-suave);font-size:13px;">
+            <strong>${f.data_referencia}</strong> — Caixa concluído: <strong>${formatarMoeda(f.valor_concluido)}</strong> (Previsto: ${formatarMoeda(f.valor_previsto)} • ${f.total_atendimentos} atend.) • Por: ${f.responsavel || estado.usuarioAutenticado || "Operação"}
+          </li>
+        `
+        )
+        .join("")
+    : `<li style="font-size:13px;color:var(--texto-suave);">Nenhum fechamento registrado ainda.</li>`;
 
   return `
     <section class="card">
@@ -883,9 +975,14 @@ function renderAbaFinanceiro() {
         <button type="button" id="btn-fechar-caixa" class="btn">Registrar fechamento de caixa do dia</button>
       </div>
 
-      <div class="grid-2">
+      <div class="grid-2" style="margin-bottom:16px;">
         ${renderGraficoBarrasSvg("Gráfico Financeiro Diário (R$)", dadosGraficoDiario)}
         ${renderGraficoBarrasSvg("Gráfico Financeiro Mensal (R$)", dadosGraficoMensal)}
+      </div>
+
+      <div>
+        <h4 style="margin:0 0 8px;">Histórico de fechamentos</h4>
+        <ul style="margin:0;padding-left:18px;">${historicoHtml}</ul>
       </div>
     </section>
   `;
@@ -982,7 +1079,7 @@ function renderAbaPlanosAdm() {
 
 function renderAbaDivulgacao() {
   const linkUnidade = construirUrlBaseUnidade(estado.unidade.slug);
-  const qrUnidade = gerarQrMatrixSvg(linkUnidade, 130, estado.unidade.cor_primaria || "#0f172a");
+  const qrUnidade = lerQrEmCache(linkUnidade);
   const linksDiv = construirLinksDivulgacao(estado.unidade, linkUnidade);
 
   return `
@@ -1032,7 +1129,7 @@ function renderVisaoInterna() {
     return;
   }
 
-  const planoAtual = PLANOS_HORACERTA[estado.unidade.plano_faixa] || PLANOS_HORACERTA["1_a_2"];
+  const planoAtual = obterPlanoAtivo();
   const contagemPorProf = estado.profissionais.map((prof) => {
     const total = estado.agendamentos.filter(
       (a) => a.profissional_id === prof.id && a.status_interno !== "cancelado"
@@ -1113,6 +1210,7 @@ function renderVisaoInterna() {
     estado.nivelAcesso = "visitante";
     estado.usuarioAutenticado = "";
     estado.funcionarioLogado = null;
+    estado.profissionalFiltroAgenda = "todos";
     estado.avisoSistema = "";
     render();
   });
@@ -1125,10 +1223,20 @@ function renderVisaoInterna() {
         estado.insumos = await listarInsumos(estado.unidade.id);
       }
       if (estado.abaInterna === "equipe") {
-        await carregarTodosProfissionais(estado.unidade.id);
+        estado.todosProfissionais = await listarProfissionaisUnidade(estado.unidade.id, false);
+        await prepararQrCodesVisiveis();
       }
       if (estado.abaInterna === "financeiro") {
-        await carregarAgendamentosMes(estado.unidade.id, estado.mesFiltroFinanceiro);
+        const [agsMes, fechBanco] = await Promise.all([
+          listarAgendamentosMes(estado.unidade.id, estado.mesFiltroFinanceiro),
+          listarFechamentosCaixaUnidade(estado.unidade.id)
+        ]);
+        estado.agendamentosMes = agsMes || [];
+        const locais = obterFechamentosLocais();
+        estado.fechamentosCaixa = fechBanco.length ? fechBanco : locais;
+      }
+      if (estado.abaInterna === "divulgacao") {
+        await prepararQrCodesVisiveis();
       }
       render();
     });
@@ -1157,6 +1265,14 @@ function renderVisaoInterna() {
     });
   }
 
+  const filtroProfAgenda = document.getElementById("filtro-prof-agenda");
+  if (filtroProfAgenda) {
+    filtroProfAgenda.addEventListener("change", (e) => {
+      estado.profissionalFiltroAgenda = e.target.value || "todos";
+      render();
+    });
+  }
+
   const filtroData = document.getElementById("filtro-data-agenda");
   if (filtroData) {
     filtroData.addEventListener("change", async (e) => {
@@ -1170,17 +1286,15 @@ function renderVisaoInterna() {
     btn.addEventListener("click", async () => {
       const id = btn.dataset.id;
       const novoStatus = btn.dataset.status;
-      if (!supabase) return;
-      const { error } = await supabase
-        .from("agendamentos")
-        .update({ status_interno: novoStatus })
-        .eq("id", id);
-      if (error) {
-        estado.avisoSistema = `Erro ao atualizar status: ${error.message}`;
-      } else {
+      try {
+        await atualizarStatusAgendamentoUnidade(estado.unidade.id, id, novoStatus);
         estado.avisoSistema = `Agendamento atualizado para "${novoStatus}".`;
-        estado.agendamentos = await listarAgendamentosDia(estado.unidade.id, estado.dataFiltroAgenda);
-        await carregarAgendamentosMes(estado.unidade.id, estado.mesFiltroFinanceiro);
+        [estado.agendamentos, estado.agendamentosMes] = await Promise.all([
+          listarAgendamentosDia(estado.unidade.id, estado.dataFiltroAgenda),
+          listarAgendamentosMes(estado.unidade.id, estado.mesFiltroFinanceiro)
+        ]);
+      } catch (err) {
+        estado.avisoSistema = `Erro ao atualizar status: ${err.message}`;
       }
       render();
     });
@@ -1190,7 +1304,14 @@ function renderVisaoInterna() {
   if (formProf) {
     formProf.addEventListener("submit", async (e) => {
       e.preventDefault();
-      if (!supabase) return;
+      const planoAtual = obterPlanoAtivo();
+      const ativosCount = estado.todosProfissionais.filter((p) => p.ativo !== false).length;
+      if (ativosCount >= planoAtual.maxProfissionais) {
+        estado.avisoSistema = `Limite do plano ${planoAtual.label} (${planoAtual.maxProfissionais} ativos) atingido.`;
+        render();
+        return;
+      }
+
       const nome = document.getElementById("prof-nome").value.trim();
       const especialidade = document.getElementById("prof-especialidade").value.trim();
       const pin = document.getElementById("prof-pin").value.trim() || "1234";
@@ -1203,25 +1324,22 @@ function renderVisaoInterna() {
           .replace(/[^a-z0-9]+/g, "-")
           .replace(/(^-|-$)/g, "");
 
-      const { data, error } = await supabase
-        .from("profissionais")
-        .insert({
-          unidade_id: estado.unidade.id,
+      try {
+        const criado = await inserirProfissionalUnidade(estado.unidade.id, {
           nome,
           especialidade: especialidade || null,
           codigo_link: codigoLink,
           ativo: true
-        })
-        .select("*")
-        .single();
-
-      if (error) {
-        estado.avisoSistema = `Erro ao cadastrar funcionário: ${error.message}`;
-      } else {
-        if (data?.id) salvarPinFuncionario(data.id, pin);
+        });
+        if (criado?.id) salvarPinFuncionario(criado.id, pin);
         estado.avisoSistema = `Funcionário "${nome}" cadastrado com PIN "${pin}" e link/QR individual.`;
-        estado.profissionais = await listarProfissionaisAtivos(estado.unidade.id);
-        await carregarTodosProfissionais(estado.unidade.id);
+        [estado.profissionais, estado.todosProfissionais] = await Promise.all([
+          listarProfissionaisUnidade(estado.unidade.id, true),
+          listarProfissionaisUnidade(estado.unidade.id, false)
+        ]);
+        await prepararQrCodesVisiveis();
+      } catch (err) {
+        estado.avisoSistema = `Erro ao cadastrar funcionário: ${err.message}`;
       }
       render();
     });
@@ -1245,18 +1363,26 @@ function renderVisaoInterna() {
 
   document.querySelectorAll(".btn-toggle-prof").forEach((btn) => {
     btn.addEventListener("click", async () => {
-      if (!supabase) return;
       const id = btn.dataset.id;
       const ativoAtual = btn.dataset.ativo === "true";
-      const { error } = await supabase
-        .from("profissionais")
-        .update({ ativo: !ativoAtual })
-        .eq("id", id);
-      if (error) {
-        estado.avisoSistema = `Erro ao alterar status: ${error.message}`;
-      } else {
-        estado.profissionais = await listarProfissionaisAtivos(estado.unidade.id);
-        await carregarTodosProfissionais(estado.unidade.id);
+      if (!ativoAtual) {
+        const planoAtual = obterPlanoAtivo();
+        const ativosCount = estado.todosProfissionais.filter((p) => p.ativo !== false).length;
+        if (ativosCount >= planoAtual.maxProfissionais) {
+          estado.avisoSistema = `Limite do plano ${planoAtual.label} (${planoAtual.maxProfissionais} ativos) atingido para reativar.`;
+          render();
+          return;
+        }
+      }
+
+      try {
+        await atualizarStatusProfissionalUnidade(estado.unidade.id, id, !ativoAtual);
+        [estado.profissionais, estado.todosProfissionais] = await Promise.all([
+          listarProfissionaisUnidade(estado.unidade.id, true),
+          listarProfissionaisUnidade(estado.unidade.id, false)
+        ]);
+      } catch (err) {
+        estado.avisoSistema = `Erro ao alterar status: ${err.message}`;
       }
       render();
     });
@@ -1266,17 +1392,38 @@ function renderVisaoInterna() {
   if (filtroMesFin) {
     filtroMesFin.addEventListener("change", async (e) => {
       estado.mesFiltroFinanceiro = e.target.value || mesAtualIso;
-      await carregarAgendamentosMes(estado.unidade.id, estado.mesFiltroFinanceiro);
+      estado.agendamentosMes = await listarAgendamentosMes(
+        estado.unidade.id,
+        estado.mesFiltroFinanceiro
+      );
       render();
     });
   }
 
   const btnFecharCaixa = document.getElementById("btn-fechar-caixa");
   if (btnFecharCaixa) {
-    btnFecharCaixa.addEventListener("click", () => {
+    btnFecharCaixa.addEventListener("click", async () => {
+      const ativosDia = estado.agendamentos.filter((a) => a.status_interno !== "cancelado");
+      const totalDiaPrevisto = ativosDia.reduce((acc, a) => acc + Number(a.valor_total || 0), 0);
       const totalDiaConcluido = estado.agendamentos
         .filter((a) => a.status_interno === "concluido")
         .reduce((acc, a) => acc + Number(a.valor_total || 0), 0);
+
+      const registro = {
+        data_referencia: estado.dataFiltroAgenda,
+        valor_concluido: totalDiaConcluido,
+        valor_previsto: totalDiaPrevisto,
+        total_atendimentos: ativosDia.length,
+        responsavel: estado.usuarioAutenticado || estado.nivelAcesso.toUpperCase(),
+        criado_em: new Date().toISOString()
+      };
+
+      const salvoBanco = await registrarFechamentoCaixaUnidade(estado.unidade.id, registro);
+      const listaAtualizada = salvarFechamentoLocal(salvoBanco || registro);
+      estado.fechamentosCaixa = salvoBanco
+        ? [salvoBanco, ...listaAtualizada.filter((x) => x.criado_em !== salvoBanco.criado_em)]
+        : listaAtualizada;
+
       estado.avisoSistema = `Fechamento de caixa registrado para ${estado.dataFiltroAgenda}: ${formatarMoeda(totalDiaConcluido)}.`;
       render();
     });
@@ -1298,7 +1445,6 @@ function renderVisaoInterna() {
 
     formEstilo.addEventListener("submit", async (e) => {
       e.preventDefault();
-      if (!supabase) return;
       const nome = document.getElementById("estilo-nome").value.trim();
       const emailTitular = document.getElementById("estilo-email").value.trim();
       const corPrimaria = document.getElementById("estilo-cor-primaria").value;
@@ -1315,7 +1461,9 @@ function renderVisaoInterna() {
           cor_travada: true
         });
         estado.unidade = atualizada;
+        estado.qrCache = {};
         aplicarTemaUnidade(estado.unidade);
+        await prepararQrCodesVisiveis();
         estado.avisoSistema = "Identidade, cores e logo salvos e travados com sucesso.";
       } catch (err) {
         estado.avisoSistema = `Erro ao salvar estilo: ${err.message}`;
@@ -1327,7 +1475,6 @@ function renderVisaoInterna() {
   const btnDestravar = document.getElementById("btn-destravar-estilo");
   if (btnDestravar) {
     btnDestravar.addEventListener("click", async () => {
-      if (!supabase) return;
       try {
         const atualizada = await atualizarEstilizacaoUnidade(estado.unidade.id, {
           cor_travada: false
@@ -1345,7 +1492,7 @@ function renderVisaoInterna() {
     btn.addEventListener("click", async () => {
       const codigoPlano = btn.dataset.plano;
       const planoObj = PLANOS_HORACERTA[codigoPlano];
-      if (!planoObj || !supabase) return;
+      if (!planoObj) return;
       try {
         const atualizada = await atualizarEstilizacaoUnidade(estado.unidade.id, {
           plano_faixa: planoObj.codigo,
@@ -1366,8 +1513,12 @@ function renderVisaoInterna() {
       const id = btn.dataset.id;
       const atual = Number(btn.dataset.qtd);
       if (atual <= 0) return;
-      const atualizado = await atualizarQuantidadeInsumo(id, atual - 1);
-      estado.insumos = estado.insumos.map((item) => (item.id === id ? atualizado : item));
+      try {
+        const atualizado = await atualizarQuantidadeInsumo(estado.unidade.id, id, atual - 1);
+        estado.insumos = estado.insumos.map((item) => (item.id === id ? atualizado : item));
+      } catch (err) {
+        estado.avisoSistema = `Erro ao baixar insumo: ${err.message}`;
+      }
       render();
     });
   });
