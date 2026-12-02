@@ -60,7 +60,7 @@ export function tocarAlertaSolicitacao() {
       osc.type = "sine";
       osc.frequency.setValueAtTime(freq, agora + i * 0.16);
       gain.gain.setValueAtTime(0.001, agora + i * 0.16);
-      gain.gain.exponentialRampToValueAtTime(0.18, agora + i * 0.16 + 0.03);
+      gain.gain.exponentialRampToValueAtTime(0.2, agora + i * 0.16 + 0.03);
       gain.gain.exponentialRampToValueAtTime(0.001, agora + i * 0.16 + 0.28);
       osc.connect(gain);
       gain.connect(ctx.destination);
