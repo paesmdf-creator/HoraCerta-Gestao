@@ -1,4 +1,4 @@
-const CACHE_NAME = "horacerta-v3";
+const CACHE_NAME = "horacerta-v5";
 
 self.addEventListener("install", () => {
   self.skipWaiting();
