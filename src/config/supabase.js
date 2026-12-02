@@ -26,9 +26,9 @@ export const PLANOS_HORACERTA = {
     maxProfissionais: 2,
     destaque: "Ideal para autônomo ou dupla",
     itens: [
-      "Link de agendamento do cliente com cálculo automático de duração e valor",
-      "Planilha de horários do dia com confirmação/recusa e alerta sonoro",
-      "Controle de insumos e links de divulgação direta"
+      "Link de agendamento futuro com cálculo automático de tempo e valor",
+      "Planilha de horários com confirmação/recusa e alerta sonoro",
+      "Link e QR Code individual + envio direto de retorno no WhatsApp"
     ]
   },
   ate_5: {
@@ -40,7 +40,7 @@ export const PLANOS_HORACERTA = {
     destaque: "Para pequenas equipes e estúdios",
     itens: [
       "Tudo do plano 1 a 2 pessoas para até 5 profissionais ativos",
-      "Acesso individual por PIN para cada funcionário",
+      "Login/PIN individual para cada funcionário cadastrado",
       "Gráfico financeiro diário/mensal e fechamento de caixa"
     ]
   },
@@ -52,9 +52,9 @@ export const PLANOS_HORACERTA = {
     maxProfissionais: 999,
     destaque: "Para operações maiores com múltiplos atendentes",
     itens: [
-      "Equipe expandida acima de 5 membros com links individuais",
-      "Relatórios de fechamento diário e mensal consolidados",
-      "Gestão completa de agenda, insumos e identidade da unidade"
+      "Equipe expandida acima de 5 membros com links e QR Codes individuais",
+      "Relatórios consolidados de fechamento diário e mensal",
+      "Gestão completa de agenda, insumos e identidade visual travada"
     ]
   }
 };
