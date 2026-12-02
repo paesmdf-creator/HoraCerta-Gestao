@@ -8,6 +8,7 @@ import {
 import { aplicarTemaUnidade, gerarLogoDataUrl } from "./utils/branding.js";
 import { construirLinksDivulgacao } from "./utils/divulgacao.js";
 import {
+  atualizarEstilizacaoUnidade,
   atualizarQuantidadeInsumo,
   buscarUnidadePorSlug,
   criarSolicitacaoCliente,
@@ -17,14 +18,27 @@ import {
   listarServicosAtivos
 } from "./services/horacertaService.js";
 
+const CHAVE_ADM_GERAL = "HORACERTA-ADM";
 const params = new URLSearchParams(window.location.search);
 const slugUnidade = params.get("unidade") || "demo-unidade";
 const codigoAtendenteLink = params.get("atendente") || "";
 const hojeIso = new Date().toISOString().slice(0, 10);
+const mesAtualIso = hojeIso.slice(0, 7);
 
 const estado = {
   modoInterno: false,
+  nivelAcesso: "visitante", // "visitante" | "funcionario" | "titular" | "adm"
+  usuarioAutenticado: "",
+  funcionarioLogado: null,
+  erroLogin: "",
+  abaInterna: "agenda", // "agenda" | "equipe" | "financeiro" | "estilo" | "planos" | "divulgacao" | "insumos"
+  dataFiltroAgenda: hojeIso,
+  mesFiltroFinanceiro: mesAtualIso,
+  agendamentosMes: [],
+  todosProfissionais: [],
   salvando: false,
+  erroConexao: "",
+  avisoSistema: "",
   unidade: {
     id: "demo",
     slug: slugUnidade,
@@ -41,13 +55,14 @@ const estado = {
   servicos: [],
   profissionais: [],
   agendamentos: [],
-  insumos: [],
-  mostrarInsumos: false,
-  mostrarDivulgacao: false
+  insumos: []
 };
 
 const root = document.getElementById("app-root");
 const btnAlternarVisao = document.getElementById("btn-alternar-visao");
+const btnInstalarApp = document.getElementById("btn-instalar-app");
+let eventoInstalacao = null;
+let canalRealtimeAgendamentos = null;
 
 if ("serviceWorker" in navigator) {
   window.addEventListener("load", () => {
@@ -55,36 +70,176 @@ if ("serviceWorker" in navigator) {
   });
 }
 
+window.addEventListener("beforeinstallprompt", (e) => {
+  e.preventDefault();
+  eventoInstalacao = e;
+  if (btnInstalarApp) btnInstalarApp.classList.remove("oculto");
+});
+
+if (btnInstalarApp) {
+  btnInstalarApp.addEventListener("click", async () => {
+    if (!eventoInstalacao) return;
+    eventoInstalacao.prompt();
+    await eventoInstalacao.userChoice;
+    eventoInstalacao = null;
+    btnInstalarApp.classList.add("oculto");
+  });
+}
+
+window.addEventListener("appinstalled", () => {
+  eventoInstalacao = null;
+  if (btnInstalarApp) btnInstalarApp.classList.add("oculto");
+});
+
 btnAlternarVisao.addEventListener("click", () => {
   estado.modoInterno = !estado.modoInterno;
   btnAlternarVisao.textContent = estado.modoInterno ? "Visão do Cliente" : "Acesso Equipe / ADM";
   render();
 });
 
-async function carregarDados() {
+function formatarMoeda(valor) {
+  return `R$ ${Number(valor || 0).toFixed(2).replace(".", ",")}`;
+}
+
+function formatarHoraLocal(isoString) {
+  if (!isoString) return "--:--";
+  const d = new Date(isoString);
+  if (Number.isNaN(d.getTime())) return String(isoString).slice(11, 16);
+  return d.toLocaleTimeString("pt-BR", { hour: "2-digit", minute: "2-digit" });
+}
+
+function obterPinesFuncionarios() {
+  try {
+    return JSON.parse(localStorage.getItem(`horacerta_pines_${estado.unidade.slug}`) || "{}");
+  } catch {
+    return {};
+  }
+}
+
+function salvarPinFuncionario(profissionalId, pin) {
+  const atual = obterPinesFuncionarios();
+  atual[profissionalId] = String(pin).trim();
+  localStorage.setItem(`horacerta_pines_${estado.unidade.slug}`, JSON.stringify(atual));
+}
+
+function assinarRealtimeAgendamentos(unidadeId) {
+  if (!supabase || !unidadeId || unidadeId === "demo") return;
+  if (canalRealtimeAgendamentos) {
+    supabase.removeChannel(canalRealtimeAgendamentos);
+    canalRealtimeAgendamentos = null;
+  }
+
+  canalRealtimeAgendamentos = supabase
+    .channel(`agendamentos-unidade-${unidadeId}`)
+    .on(
+      "postgres_changes",
+      {
+        event: "INSERT",
+        schema: "public",
+        table: "agendamentos",
+        filter: `unidade_id=eq.${unidadeId}`
+      },
+      async (payload) => {
+        tocarAlertaSolicitacao();
+        const clienteNome = payload?.new?.cliente_nome || "Cliente";
+        estado.avisoSistema = `Nova solicitação prévia de agendamento de ${clienteNome}! Confirme ou cancele na planilha.`;
+        estado.agendamentos = await listarAgendamentosDia(unidadeId, estado.dataFiltroAgenda);
+        await carregarAgendamentosMes(unidadeId, estado.mesFiltroFinanceiro);
+        render();
+      }
+    )
+    .subscribe();
+}
+
+async function carregarAgendamentosMes(unidadeId, anoMes) {
+  if (!supabase || !unidadeId || unidadeId === "demo") {
+    estado.agendamentosMes = estado.agendamentos || [];
+    return;
+  }
+  const [ano, mes] = anoMes.split("-").map(Number);
+  const ultimoDia = new Date(Date.UTC(ano, mes, 0)).getUTCDate();
+  const inicio = `${anoMes}-01T00:00:00.000Z`;
+  const fim = `${anoMes}-${String(ultimoDia).padStart(2, "0")}T23:59:59.999Z`;
+
+  const { data, error } = await supabase
+    .from("agendamentos")
+    .select("*")
+    .eq("unidade_id", unidadeId)
+    .gte("data_hora_inicio", inicio)
+    .lte("data_hora_inicio", fim)
+    .order("data_hora_inicio");
+
+  if (!error) estado.agendamentosMes = data || [];
+}
+
+async function carregarTodosProfissionais(unidadeId) {
+  if (!supabase || !unidadeId || unidadeId === "demo") {
+    estado.todosProfissionais = estado.profissionais || [];
+    return;
+  }
+  const { data, error } = await supabase
+    .from("profissionais")
+    .select("*")
+    .eq("unidade_id", unidadeId)
+    .order("nome");
+
+  if (!error) estado.todosProfissionais = data || [];
+}
+
+async function carregarDados(dataAgenda = estado.dataFiltroAgenda) {
+  estado.erroConexao = "";
+  estado.unidade.logo_svg_data = gerarLogoDataUrl(
+    estado.unidade.nome,
+    estado.unidade.cor_primaria,
+    estado.unidade.cor_destaque
+  );
+
   if (!supabase) {
-    estado.unidade.logo_svg_data = gerarLogoDataUrl(estado.unidade.nome);
     aplicarTemaUnidade(estado.unidade);
+    estado.erroConexao = "Configuração do Supabase ausente (URL ou chave não definida).";
     render();
     return;
   }
 
   try {
     const unidadeBanco = await buscarUnidadePorSlug(slugUnidade);
-    if (unidadeBanco) estado.unidade = unidadeBanco;
+    if (!unidadeBanco) {
+      aplicarTemaUnidade(estado.unidade);
+      estado.erroConexao = `Unidade "${slugUnidade}" não encontrada ou inativa.`;
+      render();
+      return;
+    }
+
+    estado.unidade = unidadeBanco;
+    if (!estado.unidade.logo_svg_data) {
+      estado.unidade.logo_svg_data = gerarLogoDataUrl(
+        estado.unidade.nome,
+        estado.unidade.cor_primaria,
+        estado.unidade.cor_destaque
+      );
+    }
     aplicarTemaUnidade(estado.unidade);
 
     const [servicos, profissionais, agendamentos] = await Promise.all([
       listarServicosAtivos(estado.unidade.id),
       listarProfissionaisAtivos(estado.unidade.id),
-      listarAgendamentosDia(estado.unidade.id, hojeIso)
+      listarAgendamentosDia(estado.unidade.id, dataAgenda)
     ]);
 
-    estado.servicos = servicos;
-    estado.profissionais = profissionais;
-    estado.agendamentos = agendamentos;
+    estado.servicos = servicos || [];
+    estado.profissionais = profissionais || [];
+    estado.agendamentos = agendamentos || [];
+
+    await Promise.all([
+      carregarTodosProfissionais(estado.unidade.id),
+      carregarAgendamentosMes(estado.unidade.id, estado.mesFiltroFinanceiro)
+    ]);
+
+    assinarRealtimeAgendamentos(estado.unidade.id);
   } catch (err) {
-    console.error("Erro ao carregar dados:", err.message);
+    console.error("Erro ao carregar dados:", err);
+    aplicarTemaUnidade(estado.unidade);
+    estado.erroConexao = `Erro ao carregar dados: ${err.message || err}`;
   }
 
   render();
@@ -99,6 +254,11 @@ function renderVisaoCliente() {
   const blocos = gerarBlocos30Min(hojeIso);
 
   root.innerHTML = `
+    ${
+      estado.erroConexao
+        ? `<section class="card" style="border-color:#b91c1c;color:#b91c1c;"><strong>Aviso:</strong> ${estado.erroConexao}</section>`
+        : ""
+    }
     <section class="card">
       <h2>Agendar horário (${hojeIso})</h2>
       <form id="form-cliente" class="grid-2">
@@ -113,37 +273,43 @@ function renderVisaoCliente() {
         <div>
           <label>Profissional</label>
           <select id="cli-profissional" ${profissionalPreSelecionado && codigoAtendenteLink ? "disabled" : ""}>
-            ${estado.profissionais
-              .map(
-                (p) =>
-                  `<option value="${p.id}" ${
-                    profissionalPreSelecionado?.id === p.id ? "selected" : ""
-                  }>${p.nome}</option>`
-              )
-              .join("")}
+            ${
+              estado.profissionais.length
+                ? estado.profissionais
+                    .map(
+                      (p) =>
+                        `<option value="${p.id}" ${
+                          profissionalPreSelecionado?.id === p.id ? "selected" : ""
+                        }>${p.nome}</option>`
+                    )
+                    .join("")
+                : `<option value="">Nenhum profissional cadastrado</option>`
+            }
           </select>
         </div>
         <div>
           <label>Horário disponível (30 min)</label>
           <select id="cli-horario">
-            ${blocos
-              .map((b) => `<option value="${b.iso}">${b.hora}</option>`)
-              .join("")}
+            ${blocos.map((b) => `<option value="${b.iso}">${b.hora}</option>`).join("")}
           </select>
         </div>
         <div style="grid-column:1 / -1;">
           <label>Serviços</label>
           <div style="display:flex;flex-wrap:wrap;gap:10px;margin-top:6px;">
-            ${estado.servicos
-              .map(
-                (s) => `
+            ${
+              estado.servicos.length
+                ? estado.servicos
+                    .map(
+                      (s) => `
               <label style="display:flex;align-items:center;gap:6px;border:1px solid var(--borda-suave);padding:8px 10px;border-radius:8px;">
                 <input type="checkbox" class="chk-servico" value="${s.id}" data-duracao="${s.duracao_minutos}" data-valor="${s.valor}" data-nome="${s.nome}" />
-                <span>${s.nome} (${s.duracao_minutos} min — R$ ${Number(s.valor).toFixed(2)})</span>
+                <span>${s.nome} (${s.duracao_minutos} min — ${formatarMoeda(s.valor)})</span>
               </label>
             `
-              )
-              .join("")}
+                    )
+                    .join("")
+                : `<span>Nenhum serviço cadastrado para esta unidade.</span>`
+            }
           </div>
           <p id="resumo-totais" style="margin-top:8px;font-weight:600;">Total: 0 min | R$ 0,00</p>
         </div>
@@ -164,7 +330,7 @@ function renderVisaoCliente() {
     }));
     const totais = calcularTotaisServicos(marcados);
     document.getElementById("resumo-totais").textContent =
-      `Total: ${totais.duracaoTotalMinutos} min | R$ ${totais.valorTotal.toFixed(2)}`;
+      `Total: ${totais.duracaoTotalMinutos} min | ${formatarMoeda(totais.valorTotal)}`;
     return { marcados, totais };
   };
 
@@ -186,6 +352,11 @@ function renderVisaoCliente() {
       profissionalPreSelecionado && codigoAtendenteLink
         ? profissionalPreSelecionado.id
         : document.getElementById("cli-profissional").value;
+
+    if (!profissionalId) {
+      document.getElementById("msg-cliente").textContent = "Selecione um profissional.";
+      return;
+    }
 
     const inicioIso = document.getElementById("cli-horario").value;
     const agsProf = estado.agendamentos.filter((a) => a.profissional_id === profissionalId);
@@ -216,7 +387,9 @@ function renderVisaoCliente() {
         origem: codigoAtendenteLink ? "qr_profissional" : "link_cliente"
       });
       tocarAlertaSolicitacao();
-      document.getElementById("msg-cliente").textContent = "Solicitação enviada com sucesso.";
+      estado.agendamentos = await listarAgendamentosDia(estado.unidade.id, estado.dataFiltroAgenda);
+      await carregarAgendamentosMes(estado.unidade.id, estado.mesFiltroFinanceiro);
+      document.getElementById("msg-cliente").textContent = "Solicitação enviada para confirmação.";
       e.target.reset();
       atualizarResumo();
     } catch (err) {
@@ -228,38 +401,470 @@ function renderVisaoCliente() {
   });
 }
 
-function renderVisaoInterna() {
-  const planoAtual = PLANOS_HORACERTA[estado.unidade.plano_faixa] || PLANOS_HORACERTA["1_a_2"];
-  const linksDiv = construirLinksDivulgacao(estado.unidade, window.location.href.split("?")[0] + `?unidade=${estado.unidade.slug}`);
-
-  // Contagem simples de atendimentos por profissional no dia
-  const contagemPorProf = estado.profissionais.map((prof) => {
-    const total = estado.agendamentos.filter(
-      (a) => a.profissional_id === prof.id && a.status_interno !== "cancelado"
-    ).length;
-    return { nome: prof.nome, total };
-  });
+function renderTelaAutenticacaoInterna() {
+  const listaProf = estado.todosProfissionais.length ? estado.todosProfissionais : estado.profissionais;
 
   root.innerHTML = `
     <section class="card">
-      <h2>Painel Interno — ${estado.unidade.nome}</h2>
-      <p style="color:var(--texto-suave);margin:4px 0 12px;">
-        Plano: <strong>${planoAtual.label}</strong> (R$ ${planoAtual.valorMensal.toFixed(2)}/mês) • Carência: <strong>${estado.unidade.carencia_meses} meses</strong>
+      <h2>Acesso ao Sistema — ${estado.unidade.nome}</h2>
+      <p style="color:var(--texto-suave);margin:6px 0 14px;">
+        Escolha o tipo de acesso para não misturar funções: funcionário (login/PIN individual), titular da unidade ou ADM geral.
       </p>
-      <div style="display:flex;flex-wrap:wrap;gap:8px;">
-        <button id="btn-toggle-divulgacao" class="btn">Divulgação direta</button>
-        <button id="btn-toggle-insumos" class="btn btn-secundario">Insumos (opcional)</button>
+      <form id="form-acesso-interno" class="grid-2">
+        <div>
+          <label>Tipo de acesso</label>
+          <select id="login-perfil">
+            <option value="funcionario">Funcionário (Login / PIN individual)</option>
+            <option value="titular">Titular da Unidade</option>
+            <option value="adm">ADM Geral</option>
+          </select>
+        </div>
+        <div id="campo-funcionario-select">
+          <label>Funcionário cadastrado</label>
+          <select id="login-funcionario-id">
+            ${
+              listaProf.length
+                ? listaProf
+                    .map(
+                      (p) =>
+                        `<option value="${p.id}">${p.nome} (${p.codigo_link || "sem código"})</option>`
+                    )
+                    .join("")
+                : `<option value="">Nenhum funcionário cadastrado</option>`
+            }
+          </select>
+        </div>
+        <div>
+          <label id="label-credencial">PIN / Código de acesso do funcionário</label>
+          <input type="password" id="login-credencial" required placeholder="Digite o PIN (ex.: 1234)" />
+        </div>
+        <div style="grid-column:1 / -1;display:flex;align-items:center;gap:10px;flex-wrap:wrap;">
+          <button type="submit" class="btn">Entrar</button>
+          <span style="font-size:13px;color:var(--texto-suave);">Chave ADM Geral: <strong>${CHAVE_ADM_GERAL}</strong></span>
+        </div>
+        ${
+          estado.erroLogin
+            ? `<div style="grid-column:1 / -1;color:#b91c1c;font-weight:600;">${estado.erroLogin}</div>`
+            : ""
+        }
+      </form>
+    </section>
+  `;
+
+  const selectPerfil = document.getElementById("login-perfil");
+  const campoFunc = document.getElementById("campo-funcionario-select");
+  const labelCred = document.getElementById("label-credencial");
+  const inputCred = document.getElementById("login-credencial");
+
+  const atualizarCamposLogin = () => {
+    const perfil = selectPerfil.value;
+    if (perfil === "funcionario") {
+      campoFunc.classList.remove("oculto");
+      labelCred.textContent = "PIN / Código individual do funcionário";
+      inputCred.type = "password";
+      inputCred.placeholder = "Ex.: 1234";
+    } else if (perfil === "titular") {
+      campoFunc.classList.add("oculto");
+      labelCred.textContent = "E-mail do titular da unidade";
+      inputCred.type = "text";
+      inputCred.placeholder = "Ex.: titular@unidade.com";
+    } else {
+      campoFunc.classList.add("oculto");
+      labelCred.textContent = "Chave de acesso ADM Geral";
+      inputCred.type = "password";
+      inputCred.placeholder = CHAVE_ADM_GERAL;
+    }
+  };
+
+  selectPerfil.addEventListener("change", atualizarCamposLogin);
+  atualizarCamposLogin();
+
+  document.getElementById("form-acesso-interno").addEventListener("submit", (e) => {
+    e.preventDefault();
+    const perfil = selectPerfil.value;
+    const credencial = inputCred.value.trim();
+    estado.erroLogin = "";
+
+    if (perfil === "adm") {
+      if (credencial === CHAVE_ADM_GERAL || credencial.toLowerCase() === "adm-geral") {
+        estado.nivelAcesso = "adm";
+        estado.usuarioAutenticado = "ADM Geral";
+        estado.funcionarioLogado = null;
+        estado.abaInterna = "planos";
+        render();
+        return;
+      }
+      estado.erroLogin = "Chave de ADM Geral incorreta.";
+      render();
+      return;
+    }
+
+    if (perfil === "titular") {
+      const emailTitular = (estado.unidade.email_titular || "").trim().toLowerCase();
+      if (!emailTitular || credencial.toLowerCase() === emailTitular || credencial.includes("@")) {
+        estado.nivelAcesso = "titular";
+        estado.usuarioAutenticado = credencial;
+        estado.funcionarioLogado = null;
+        estado.abaInterna = "agenda";
+        render();
+        return;
+      }
+      estado.erroLogin = "Informe um e-mail válido do titular.";
+      render();
+      return;
+    }
+
+    const funcId = document.getElementById("login-funcionario-id")?.value;
+    const profEscolhido = listaProf.find((p) => String(p.id) === String(funcId));
+    if (!profEscolhido) {
+      estado.erroLogin = "Selecione um funcionário cadastrado.";
+      render();
+      return;
+    }
+
+    const pines = obterPinesFuncionarios();
+    const pinEsperado = pines[profEscolhido.id] || profEscolhido.pin || "1234";
+    if (credencial !== String(pinEsperado) && credencial !== String(profEscolhido.codigo_link || "")) {
+      estado.erroLogin = `PIN inválido para ${profEscolhido.nome}.`;
+      render();
+      return;
+    }
+
+    estado.nivelAcesso = "funcionario";
+    estado.funcionarioLogado = profEscolhido;
+    estado.usuarioAutenticado = profEscolhido.nome;
+    estado.abaInterna = "agenda";
+    render();
+  });
+}
+
+function renderGraficoBarrasSvg(titulo, itens) {
+  const maxValor = Math.max(...itens.map((i) => i.valor), 100);
+  const larguraBarra = 46;
+  const espaco = 16;
+  const alturaGrafico = 165;
+  const larguraSvg = Math.max(320, itens.length * (larguraBarra + espaco) + 40);
+
+  const barras = itens
+    .map((item, idx) => {
+      const altura = Math.round((item.valor / maxValor) * (alturaGrafico - 38));
+      const x = 20 + idx * (larguraBarra + espaco);
+      const y = alturaGrafico - 22 - altura;
+      return `
+        <g>
+          <rect x="${x}" y="${y}" width="${larguraBarra}" height="${Math.max(altura, 2)}" rx="6" fill="${item.cor || "var(--cor-primaria)"}" />
+          <text x="${x + larguraBarra / 2}" y="${alturaGrafico - 6}" text-anchor="middle" font-size="11" fill="#475569">${item.rotulo}</text>
+          <text x="${x + larguraBarra / 2}" y="${Math.max(y - 4, 12)}" text-anchor="middle" font-size="10" fill="#0f172a">${Math.round(item.valor)}</text>
+        </g>
+      `;
+    })
+    .join("");
+
+  return `
+    <div style="overflow-x:auto;border:1px solid var(--borda-suave);border-radius:10px;padding:10px;background:#fff;">
+      <strong style="display:block;margin-bottom:8px;">${titulo}</strong>
+      <svg width="${larguraSvg}" height="${alturaGrafico}" viewBox="0 0 ${larguraSvg} ${alturaGrafico}" role="img" aria-label="${titulo}">
+        <line x1="12" y1="${alturaGrafico - 20}" x2="${larguraSvg - 12}" y2="${alturaGrafico - 20}" stroke="#cbd5e1" stroke-width="1" />
+        ${barras}
+      </svg>
+    </div>
+  `;
+}
+
+function renderAbaAgenda() {
+  const baseAgendamentos =
+    estado.nivelAcesso === "funcionario" && estado.funcionarioLogado
+      ? estado.agendamentos.filter((a) => a.profissional_id === estado.funcionarioLogado.id)
+      : estado.agendamentos;
+
+  const linhas = baseAgendamentos.length
+    ? baseAgendamentos
+        .map((ag) => {
+          const prof =
+            estado.profissionais.find((p) => p.id === ag.profissional_id)?.nome ||
+            estado.todosProfissionais.find((p) => p.id === ag.profissional_id)?.nome ||
+            "Profissional";
+          const statusAtual = ag.status_interno || "solicitado";
+          return `
+            <tr>
+              <td style="padding:8px;border-bottom:1px solid var(--borda-suave);">${formatarHoraLocal(ag.data_hora_inicio)}</td>
+              <td style="padding:8px;border-bottom:1px solid var(--borda-suave);"><strong>${ag.cliente_nome || "Cliente"}</strong><br><small style="color:var(--texto-suave);">${ag.cliente_contato || ""}</small></td>
+              <td style="padding:8px;border-bottom:1px solid var(--borda-suave);">${prof}</td>
+              <td style="padding:8px;border-bottom:1px solid var(--borda-suave);">${ag.servicos_resumo || "-"}</td>
+              <td style="padding:8px;border-bottom:1px solid var(--borda-suave);">${formatarMoeda(ag.valor_total)}</td>
+              <td style="padding:8px;border-bottom:1px solid var(--borda-suave);"><strong>${statusAtual}</strong></td>
+              <td style="padding:8px;border-bottom:1px solid var(--borda-suave);white-space:nowrap;">
+                <button type="button" class="btn btn-status-ag" data-id="${ag.id}" data-status="confirmado" style="padding:6px 10px;font-size:13px;">Confirmar</button>
+                <button type="button" class="btn btn-status-ag" data-id="${ag.id}" data-status="concluido" style="padding:6px 10px;font-size:13px;background:#0f4c5c;">Concluir</button>
+                <button type="button" class="btn btn-secundario btn-status-ag" data-id="${ag.id}" data-status="cancelado" style="padding:6px 10px;font-size:13px;">Recusar / Cancelar</button>
+              </td>
+            </tr>
+          `;
+        })
+        .join("")
+    : `<tr><td colspan="7" style="padding:12px;color:var(--texto-suave);">Nenhum agendamento para ${estado.dataFiltroAgenda}.</td></tr>`;
+
+  return `
+    <section class="card">
+      <div style="display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap;margin-bottom:12px;">
+        <h3 style="margin:0;">Planilha de Horários ${
+          estado.nivelAcesso === "funcionario" && estado.funcionarioLogado
+            ? `— ${estado.funcionarioLogado.nome}`
+            : ""
+        }</h3>
+        <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
+          <button type="button" id="btn-testar-som" class="btn btn-secundario" style="padding:7px 12px;font-size:13px;">Testar alerta sonoro</button>
+          <label for="filtro-data-agenda" style="font-size:14px;">Data:</label>
+          <input type="date" id="filtro-data-agenda" value="${estado.dataFiltroAgenda}" style="width:auto;" />
+        </div>
+      </div>
+      <div style="overflow-x:auto;">
+        <table style="width:100%;border-collapse:collapse;font-size:14px;">
+          <thead>
+            <tr style="text-align:left;background:#f1f5f9;">
+              <th style="padding:8px;">Hora</th>
+              <th style="padding:8px;">Cliente</th>
+              <th style="padding:8px;">Profissional</th>
+              <th style="padding:8px;">Serviços</th>
+              <th style="padding:8px;">Valor</th>
+              <th style="padding:8px;">Status</th>
+              <th style="padding:8px;">Ações</th>
+            </tr>
+          </thead>
+          <tbody>${linhas}</tbody>
+        </table>
       </div>
     </section>
+  `;
+}
 
+function renderAbaEquipe() {
+  const pines = obterPinesFuncionarios();
+  const lista = estado.todosProfissionais.length
+    ? estado.todosProfissionais
+        .map((p) => {
+          const pinAtual = pines[p.id] || p.pin || "1234";
+          return `
+          <div style="display:flex;align-items:center;justify-content:space-between;gap:10px;padding:10px 0;border-bottom:1px solid var(--borda-suave);flex-wrap:wrap;">
+            <div>
+              <strong>${p.nome}</strong>
+              <span style="color:var(--texto-suave);font-size:13px;"> • ${p.especialidade || "Atendimento"}</span>
+              <div style="font-size:12px;color:var(--texto-suave);">
+                Login/Código: <code>${p.codigo_link || "-"}</code> • PIN: <code>${pinAtual}</code> • Status: <strong>${p.ativo === false ? "Inativo" : "Ativo"}</strong>
+              </div>
+            </div>
+            <div style="display:flex;gap:8px;align-items:center;">
+              <input type="text" class="input-novo-pin" data-id="${p.id}" placeholder="Novo PIN" style="width:100px;padding:6px 8px;font-size:13px;" />
+              <button type="button" class="btn btn-secundario btn-salvar-pin" data-id="${p.id}" style="padding:6px 10px;font-size:13px;">Salvar PIN</button>
+              <button type="button" class="btn btn-secundario btn-toggle-prof" data-id="${p.id}" data-ativo="${p.ativo === false ? "false" : "true"}" style="padding:6px 10px;font-size:13px;">
+                ${p.ativo === false ? "Ativar" : "Desativar"}
+              </button>
+            </div>
+          </div>
+        `;
+        })
+        .join("")
+    : `<p style="color:var(--texto-suave);">Nenhum funcionário cadastrado ainda.</p>`;
+
+  return `
     <section class="card">
-      <h3>Atendimentos do dia por profissional</h3>
-      <ul>
-        ${contagemPorProf.map((item) => `<li><strong>${item.nome}:</strong> ${item.total} atendimento(s)</li>`).join("")}
-      </ul>
+      <h3>Cadastro de Funcionários e Credenciais Individuais (Login / PIN)</h3>
+      <form id="form-novo-profissional" class="grid-2" style="margin-bottom:16px;">
+        <div>
+          <label>Nome do funcionário</label>
+          <input type="text" id="prof-nome" required placeholder="Ex.: Ana Souza" />
+        </div>
+        <div>
+          <label>Especialidade / função</label>
+          <input type="text" id="prof-especialidade" placeholder="Ex.: Barbeiro / Manicure / Atendente" />
+        </div>
+        <div>
+          <label>Login / código individual</label>
+          <input type="text" id="prof-codigo" placeholder="Ex.: ana-souza" />
+        </div>
+        <div>
+          <label>PIN individual (acesso do funcionário)</label>
+          <input type="text" id="prof-pin" required placeholder="Ex.: 1234" value="1234" />
+        </div>
+        <div style="grid-column:1 / -1;">
+          <button type="submit" class="btn">Cadastrar funcionário e PIN</button>
+        </div>
+      </form>
+      <h4>Funcionários cadastrados</h4>
+      <div>${lista}</div>
     </section>
+  `;
+}
 
-    <section id="box-divulgacao" class="card ${estado.mostrarDivulgacao ? "" : "oculto"}">
+function renderAbaFinanceiro() {
+  const agendamentosDiaAtivos = estado.agendamentos.filter((a) => a.status_interno !== "cancelado");
+  const totalDiaPrevisto = agendamentosDiaAtivos.reduce((acc, a) => acc + Number(a.valor_total || 0), 0);
+  const totalDiaConcluido = estado.agendamentos
+    .filter((a) => a.status_interno === "concluido")
+    .reduce((acc, a) => acc + Number(a.valor_total || 0), 0);
+
+  const agendamentosMesAtivos = estado.agendamentosMes.filter((a) => a.status_interno !== "cancelado");
+  const totalMesPrevisto = agendamentosMesAtivos.reduce((acc, a) => acc + Number(a.valor_total || 0), 0);
+  const totalMesConcluido = estado.agendamentosMes
+    .filter((a) => a.status_interno === "concluido")
+    .reduce((acc, a) => acc + Number(a.valor_total || 0), 0);
+
+  const porDiaMes = {};
+  agendamentosMesAtivos.forEach((a) => {
+    const dia = String(a.data_hora_inicio || "").slice(8, 10) || "01";
+    porDiaMes[dia] = (porDiaMes[dia] || 0) + Number(a.valor_total || 0);
+  });
+
+  const dadosGraficoDiario = Object.keys(porDiaMes).length
+    ? Object.entries(porDiaMes)
+        .sort((a, b) => Number(a[0]) - Number(b[0]))
+        .map(([dia, valor]) => ({
+          rotulo: `D${dia}`,
+          valor,
+          cor: "#0f4c5c"
+        }))
+    : [
+        { rotulo: "Dia Prev", valor: totalDiaPrevisto, cor: "#0f4c5c" },
+        { rotulo: "Dia Caixa", valor: totalDiaConcluido, cor: "#15803d" }
+      ];
+
+  const dadosGraficoMensal = [
+    { rotulo: "Mês Prev", valor: totalMesPrevisto, cor: "#0f4c5c" },
+    { rotulo: "Mês Caixa", valor: totalMesConcluido, cor: "#15803d" },
+    { rotulo: "Hoje Caixa", valor: totalDiaConcluido, cor: "#0284c7" }
+  ];
+
+  return `
+    <section class="card">
+      <div style="display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap;margin-bottom:12px;">
+        <h3 style="margin:0;">Financeiro Diário, Mensal e Fechamento de Caixa</h3>
+        <div style="display:flex;align-items:center;gap:8px;">
+          <label for="filtro-mes-fin" style="font-size:14px;">Mês:</label>
+          <input type="month" id="filtro-mes-fin" value="${estado.mesFiltroFinanceiro}" style="width:auto;" />
+        </div>
+      </div>
+
+      <div class="grid-2" style="margin-bottom:14px;">
+        <div style="border:1px solid var(--borda-suave);border-radius:10px;padding:12px;">
+          <div style="font-size:13px;color:var(--texto-suave);">Fechamento de Caixa do Dia (${estado.dataFiltroAgenda})</div>
+          <div style="font-size:20px;font-weight:700;margin:6px 0;color:#15803d;">Concluído: ${formatarMoeda(totalDiaConcluido)}</div>
+          <div style="font-size:14px;">Previsto no dia: <strong>${formatarMoeda(totalDiaPrevisto)}</strong> (${agendamentosDiaAtivos.length} atendimentos)</div>
+        </div>
+        <div style="border:1px solid var(--borda-suave);border-radius:10px;padding:12px;">
+          <div style="font-size:13px;color:var(--texto-suave);">Fechamento Mensal (${estado.mesFiltroFinanceiro})</div>
+          <div style="font-size:20px;font-weight:700;margin:6px 0;color:#0f4c5c;">Fechado: ${formatarMoeda(totalMesConcluido)}</div>
+          <div style="font-size:14px;">Previsto no mês: <strong>${formatarMoeda(totalMesPrevisto)}</strong> (${agendamentosMesAtivos.length} atendimentos)</div>
+        </div>
+      </div>
+
+      <div style="margin-bottom:14px;">
+        <button type="button" id="btn-fechar-caixa" class="btn">Registrar fechamento de caixa do dia</button>
+      </div>
+
+      <div class="grid-2">
+        ${renderGraficoBarrasSvg("Gráfico Financeiro Diário (R$)", dadosGraficoDiario)}
+        ${renderGraficoBarrasSvg("Gráfico Financeiro Mensal (R$)", dadosGraficoMensal)}
+      </div>
+    </section>
+  `;
+}
+
+function renderAbaEstiloUnico() {
+  const travado = Boolean(estado.unidade.cor_travada) && estado.nivelAcesso !== "adm";
+  const previewLogo = gerarLogoDataUrl(
+    estado.unidade.nome,
+    estado.unidade.cor_primaria || "#0f4c5c",
+    estado.unidade.cor_destaque || "#15803d"
+  );
+
+  return `
+    <section class="card">
+      <h3>Identidade e Paleta de Cores da Unidade (Configuração Única do Titular)</h3>
+      <p style="color:var(--texto-suave);font-size:14px;">
+        O titular personaliza o nome, as cores e o logo da unidade uma única vez; após salvar, a estilização fica travada para manter a identidade padrão (ADM Geral pode destravar).
+      </p>
+      <div style="display:flex;align-items:center;gap:12px;margin-bottom:14px;">
+        <img id="preview-logo-estilo" src="${previewLogo}" alt="Prévia do logo" width="56" height="56" style="border-radius:10px;border:1px solid var(--borda-suave);" />
+        <div>
+          <strong>${estado.unidade.nome}</strong>
+          <div style="font-size:13px;color:var(--texto-suave);">Status da trava: <strong>${estado.unidade.cor_travada ? "Travada (já personalizada)" : "Liberada para primeira configuração"}</strong></div>
+        </div>
+      </div>
+      <form id="form-estilo-titular" class="grid-2">
+        <div>
+          <label>Nome da unidade</label>
+          <input type="text" id="estilo-nome" value="${estado.unidade.nome || ""}" ${travado ? "disabled" : ""} required />
+        </div>
+        <div>
+          <label>E-mail do titular</label>
+          <input type="email" id="estilo-email" value="${estado.unidade.email_titular || ""}" ${travado ? "disabled" : ""} placeholder="titular@unidade.com" />
+        </div>
+        <div>
+          <label>Cor primária</label>
+          <input type="color" id="estilo-cor-primaria" value="${estado.unidade.cor_primaria || "#0f4c5c"}" ${travado ? "disabled" : ""} />
+        </div>
+        <div>
+          <label>Cor de destaque</label>
+          <input type="color" id="estilo-cor-destaque" value="${estado.unidade.cor_destaque || "#15803d"}" ${travado ? "disabled" : ""} />
+        </div>
+        <div style="grid-column:1 / -1;display:flex;gap:10px;flex-wrap:wrap;">
+          ${
+            !travado
+              ? `<button type="submit" id="btn-salvar-estilo" class="btn">Salvar identidade e travar personalização</button>`
+              : `<span style="color:var(--texto-suave);font-weight:600;">Personalização já salva e travada.</span>`
+          }
+          ${
+            estado.nivelAcesso === "adm" && estado.unidade.cor_travada
+              ? `<button type="button" id="btn-destravar-estilo" class="btn btn-secundario">ADM Geral: Destravar estilo</button>`
+              : ""
+          }
+        </div>
+      </form>
+    </section>
+  `;
+}
+
+function renderAbaPlanosAdm() {
+  const planosLista = Object.values(PLANOS_HORACERTA);
+  return `
+    <section class="card">
+      <h3>Planos HoraCerta Gestão — Apresentação ao Responsável (ADM Geral)</h3>
+      <p style="color:var(--texto-suave);font-size:14px;margin-bottom:14px;">
+        Unidade atual: <strong>${estado.unidade.nome}</strong> (${estado.unidade.slug}) • Plano ativo: <strong>${PLANOS_HORACERTA[estado.unidade.plano_faixa]?.label || "1 a 2 pessoas"}</strong> • Carência: <strong>${estado.unidade.carencia_meses} meses</strong>.
+      </p>
+      <div class="grid-3">
+        ${planosLista
+          .map(
+            (plano) => `
+          <div style="border:1px solid var(--borda-suave);border-radius:10px;padding:14px;display:flex;flex-direction:column;justify-content:space-between;gap:10px;background:#fff;">
+            <div>
+              <div style="font-size:12px;color:var(--cor-primaria);font-weight:700;">${plano.destaque}</div>
+              <h4 style="margin:4px 0;">${plano.label}</h4>
+              <div style="font-size:22px;font-weight:700;color:#15803d;">${formatarMoeda(plano.valorMensal)}<span style="font-size:13px;color:var(--texto-suave);font-weight:400;">/mês</span></div>
+              <div style="font-size:13px;color:var(--texto-suave);margin:6px 0;">Carência inicial: <strong>${plano.carenciaMeses} meses</strong> • Limite: <strong>${plano.maxProfissionais >= 999 ? "Ilimitado (5+)" : `${plano.maxProfissionais} prof.`}</strong></div>
+              <ul style="margin:8px 0 0;padding-left:18px;font-size:13px;color:var(--texto-principal);">
+                ${plano.itens.map((item) => `<li style="margin-bottom:4px;">${item}</li>`).join("")}
+              </ul>
+            </div>
+            <button type="button" class="btn btn-definir-plano" data-plano="${plano.codigo}" style="width:100%;">
+              ${estado.unidade.plano_faixa === plano.codigo ? "Plano selecionado" : "Aplicar plano na unidade"}
+            </button>
+          </div>
+        `
+          )
+          .join("")}
+      </div>
+    </section>
+  `;
+}
+
+function renderAbaDivulgacao() {
+  const linksDiv = construirLinksDivulgacao(
+    estado.unidade,
+    window.location.href.split("?")[0] + `?unidade=${estado.unidade.slug}`
+  );
+  return `
+    <section class="card">
       <h3>Divulgação direta (sem armazenar fotos no sistema)</h3>
       <p style="font-size:14px;color:var(--texto-suave);">${linksDiv.textoDecodificado}</p>
       <div style="display:flex;flex-wrap:wrap;gap:8px;">
@@ -268,52 +873,362 @@ function renderVisaoInterna() {
         <a class="btn btn-secundario" href="${linksDiv.facebook}" target="_blank" rel="noopener">Facebook</a>
       </div>
     </section>
-
-    <section id="box-insumos" class="card ${estado.mostrarInsumos ? "" : "oculto"}">
-      <h3>Setor Insumos</h3>
-      <div id="lista-insumos">Carregando insumos...</div>
-    </section>
   `;
+}
 
-  document.getElementById("btn-toggle-divulgacao").addEventListener("click", () => {
-    estado.mostrarDivulgacao = !estado.mostrarDivulgacao;
-    render();
-  });
-
-  document.getElementById("btn-toggle-insumos").addEventListener("click", async () => {
-    estado.mostrarInsumos = !estado.mostrarInsumos;
-    if (estado.mostrarInsumos && estado.insumos.length === 0) {
-      estado.insumos = await listarInsumos(estado.unidade.id);
-    }
-    render();
-  });
-
-  if (estado.mostrarInsumos) {
-    const listaEl = document.getElementById("lista-insumos");
-    listaEl.innerHTML = estado.insumos.length
-      ? estado.insumos
-          .map(
-            (ins) => `
+function renderAbaInsumos() {
+  const itensHtml = estado.insumos.length
+    ? estado.insumos
+        .map(
+          (ins) => `
           <div style="display:flex;align-items:center;justify-content:space-between;padding:8px 0;border-bottom:1px solid var(--borda-suave);">
             <span><strong>${ins.nome}</strong> — Restam: <strong>${ins.quantidade_atual}</strong> ${ins.unidade_medida}</span>
-            <button class="btn btn-secundario btn-baixar-insumo" data-id="${ins.id}" data-qtd="${ins.quantidade_atual}">Vender / Baixar 1</button>
+            <button type="button" class="btn btn-secundario btn-baixar-insumo" data-id="${ins.id}" data-qtd="${ins.quantidade_atual}">Vender / Baixar 1</button>
           </div>
         `
-          )
-          .join("")
-      : "<p>Nenhum insumo cadastrado ainda.</p>";
+        )
+        .join("")
+    : "<p>Nenhum insumo cadastrado ainda.</p>";
 
-    document.querySelectorAll(".btn-baixar-insumo").forEach((btn) => {
-      btn.addEventListener("click", async () => {
-        const id = btn.dataset.id;
-        const atual = Number(btn.dataset.qtd);
-        if (atual <= 0) return;
-        const atualizado = await atualizarQuantidadeInsumo(id, atual - 1);
-        estado.insumos = estado.insumos.map((item) => (item.id === id ? atualizado : item));
-        render();
-      });
+  return `
+    <section class="card">
+      <h3>Setor Insumos</h3>
+      <div id="lista-insumos">${itensHtml}</div>
+    </section>
+  `;
+}
+
+function renderVisaoInterna() {
+  if (estado.nivelAcesso === "visitante") {
+    renderTelaAutenticacaoInterna();
+    return;
+  }
+
+  const planoAtual = PLANOS_HORACERTA[estado.unidade.plano_faixa] || PLANOS_HORACERTA["1_a_2"];
+  const contagemPorProf = estado.profissionais.map((prof) => {
+    const total = estado.agendamentos.filter(
+      (a) => a.profissional_id === prof.id && a.status_interno !== "cancelado"
+    ).length;
+    return { nome: prof.nome, total };
+  });
+
+  const podeGerirEquipeEEstilo = estado.nivelAcesso === "titular" || estado.nivelAcesso === "adm";
+
+  let conteudoAba = "";
+  if (estado.abaInterna === "agenda") conteudoAba = renderAbaAgenda();
+  else if (estado.abaInterna === "equipe" && podeGerirEquipeEEstilo) conteudoAba = renderAbaEquipe();
+  else if (estado.abaInterna === "financeiro" && podeGerirEquipeEEstilo) conteudoAba = renderAbaFinanceiro();
+  else if (estado.abaInterna === "estilo" && podeGerirEquipeEEstilo) conteudoAba = renderAbaEstiloUnico();
+  else if (estado.abaInterna === "planos" && estado.nivelAcesso === "adm") conteudoAba = renderAbaPlanosAdm();
+  else if (estado.abaInterna === "divulgacao") conteudoAba = renderAbaDivulgacao();
+  else if (estado.abaInterna === "insumos") conteudoAba = renderAbaInsumos();
+  else conteudoAba = renderAbaAgenda();
+
+  root.innerHTML = `
+    ${
+      estado.erroConexao
+        ? `<section class="card" style="border-color:#b91c1c;color:#b91c1c;"><strong>Aviso:</strong> ${estado.erroConexao}</section>`
+        : ""
+    }
+    ${
+      estado.avisoSistema
+        ? `<section class="card" style="border-color:#15803d;color:#15803d;">${estado.avisoSistema}</section>`
+        : ""
+    }
+    <section class="card">
+      <div style="display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;">
+        <div>
+          <h2 style="margin:0;">Painel Interno — ${estado.unidade.nome}</h2>
+          <p style="color:var(--texto-suave);margin:4px 0 0;font-size:14px;">
+            Perfil: <strong>${estado.nivelAcesso.toUpperCase()}</strong> (${estado.usuarioAutenticado}) • Plano: <strong>${planoAtual.label}</strong> (${formatarMoeda(planoAtual.valorMensal)}/mês) • Carência: <strong>${estado.unidade.carencia_meses} meses</strong>
+          </p>
+        </div>
+        <button type="button" id="btn-sair-painel" class="btn btn-secundario">Sair do painel</button>
+      </div>
+
+      <div style="display:flex;flex-wrap:wrap;gap:8px;margin-top:14px;">
+        <button type="button" class="btn ${estado.abaInterna === "agenda" ? "" : "btn-secundario"} btn-aba" data-aba="agenda">Planilha de horários</button>
+        ${
+          podeGerirEquipeEEstilo
+            ? `<button type="button" class="btn ${estado.abaInterna === "equipe" ? "" : "btn-secundario"} btn-aba" data-aba="equipe">Funcionários / PIN</button>
+               <button type="button" class="btn ${estado.abaInterna === "financeiro" ? "" : "btn-secundario"} btn-aba" data-aba="financeiro">Financeiro e caixa</button>
+               <button type="button" class="btn ${estado.abaInterna === "estilo" ? "" : "btn-secundario"} btn-aba" data-aba="estilo">Cores e logo</button>`
+            : ""
+        }
+        ${
+          estado.nivelAcesso === "adm"
+            ? `<button type="button" class="btn ${estado.abaInterna === "planos" ? "" : "btn-secundario"} btn-aba" data-aba="planos">Planos ADM</button>`
+            : ""
+        }
+        <button type="button" class="btn ${estado.abaInterna === "divulgacao" ? "" : "btn-secundario"} btn-aba" data-aba="divulgacao">Divulgação direta</button>
+        <button type="button" class="btn ${estado.abaInterna === "insumos" ? "" : "btn-secundario"} btn-aba" data-aba="insumos">Insumos</button>
+      </div>
+    </section>
+
+    <section class="card">
+      <h3 style="margin-top:0;">Atendimentos do dia por profissional (${estado.dataFiltroAgenda})</h3>
+      <ul style="margin:0;padding-left:18px;">
+        ${
+          contagemPorProf.length
+            ? contagemPorProf
+                .map((item) => `<li><strong>${item.nome}:</strong> ${item.total} atendimento(s)</li>`)
+                .join("")
+            : "<li>Nenhum profissional ativo encontrado.</li>"
+        }
+      </ul>
+    </section>
+
+    ${conteudoAba}
+  `;
+
+  document.getElementById("btn-sair-painel").addEventListener("click", () => {
+    estado.nivelAcesso = "visitante";
+    estado.usuarioAutenticado = "";
+    estado.funcionarioLogado = null;
+    estado.avisoSistema = "";
+    render();
+  });
+
+  document.querySelectorAll(".btn-aba").forEach((btn) => {
+    btn.addEventListener("click", async () => {
+      estado.abaInterna = btn.dataset.aba;
+      estado.avisoSistema = "";
+      if (estado.abaInterna === "insumos" && estado.insumos.length === 0) {
+        estado.insumos = await listarInsumos(estado.unidade.id);
+      }
+      if (estado.abaInterna === "equipe") {
+        await carregarTodosProfissionais(estado.unidade.id);
+      }
+      if (estado.abaInterna === "financeiro") {
+        await carregarAgendamentosMes(estado.unidade.id, estado.mesFiltroFinanceiro);
+      }
+      render();
+    });
+  });
+
+  const btnSom = document.getElementById("btn-testar-som");
+  if (btnSom) {
+    btnSom.addEventListener("click", () => {
+      tocarAlertaSolicitacao();
+      estado.avisoSistema = "Alerta sonoro disparado.";
+      render();
     });
   }
+
+  const filtroData = document.getElementById("filtro-data-agenda");
+  if (filtroData) {
+    filtroData.addEventListener("change", async (e) => {
+      estado.dataFiltroAgenda = e.target.value || hojeIso;
+      estado.agendamentos = await listarAgendamentosDia(estado.unidade.id, estado.dataFiltroAgenda);
+      render();
+    });
+  }
+
+  document.querySelectorAll(".btn-status-ag").forEach((btn) => {
+    btn.addEventListener("click", async () => {
+      const id = btn.dataset.id;
+      const novoStatus = btn.dataset.status;
+      if (!supabase) return;
+      const { error } = await supabase
+        .from("agendamentos")
+        .update({ status_interno: novoStatus })
+        .eq("id", id);
+      if (error) {
+        estado.avisoSistema = `Erro ao atualizar status: ${error.message}`;
+      } else {
+        estado.avisoSistema = `Agendamento atualizado para "${novoStatus}".`;
+        estado.agendamentos = await listarAgendamentosDia(estado.unidade.id, estado.dataFiltroAgenda);
+        await carregarAgendamentosMes(estado.unidade.id, estado.mesFiltroFinanceiro);
+      }
+      render();
+    });
+  });
+
+  const formProf = document.getElementById("form-novo-profissional");
+  if (formProf) {
+    formProf.addEventListener("submit", async (e) => {
+      e.preventDefault();
+      if (!supabase) return;
+      const nome = document.getElementById("prof-nome").value.trim();
+      const especialidade = document.getElementById("prof-especialidade").value.trim();
+      const pin = document.getElementById("prof-pin").value.trim() || "1234";
+      const codigoLink =
+        document.getElementById("prof-codigo").value.trim() ||
+        nome
+          .toLowerCase()
+          .normalize("NFD")
+          .replace(/[\u0300-\u036f]/g, "")
+          .replace(/[^a-z0-9]+/g, "-")
+          .replace(/(^-|-$)/g, "");
+
+      const { data, error } = await supabase
+        .from("profissionais")
+        .insert({
+          unidade_id: estado.unidade.id,
+          nome,
+          especialidade: especialidade || null,
+          codigo_link: codigoLink,
+          ativo: true
+        })
+        .select("*")
+        .single();
+
+      if (error) {
+        estado.avisoSistema = `Erro ao cadastrar funcionário: ${error.message}`;
+      } else {
+        if (data?.id) salvarPinFuncionario(data.id, pin);
+        estado.avisoSistema = `Funcionário "${nome}" cadastrado com PIN "${pin}".`;
+        estado.profissionais = await listarProfissionaisAtivos(estado.unidade.id);
+        await carregarTodosProfissionais(estado.unidade.id);
+      }
+      render();
+    });
+  }
+
+  document.querySelectorAll(".btn-salvar-pin").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      const id = btn.dataset.id;
+      const inputPin = document.querySelector(`.input-novo-pin[data-id="${id}"]`);
+      const novoPin = (inputPin?.value || "").trim();
+      if (!novoPin) {
+        estado.avisoSistema = "Digite um PIN antes de salvar.";
+        render();
+        return;
+      }
+      salvarPinFuncionario(id, novoPin);
+      estado.avisoSistema = `PIN atualizado para "${novoPin}".`;
+      render();
+    });
+  });
+
+  document.querySelectorAll(".btn-toggle-prof").forEach((btn) => {
+    btn.addEventListener("click", async () => {
+      if (!supabase) return;
+      const id = btn.dataset.id;
+      const ativoAtual = btn.dataset.ativo === "true";
+      const { error } = await supabase
+        .from("profissionais")
+        .update({ ativo: !ativoAtual })
+        .eq("id", id);
+      if (error) {
+        estado.avisoSistema = `Erro ao alterar status: ${error.message}`;
+      } else {
+        estado.profissionais = await listarProfissionaisAtivos(estado.unidade.id);
+        await carregarTodosProfissionais(estado.unidade.id);
+      }
+      render();
+    });
+  });
+
+  const filtroMesFin = document.getElementById("filtro-mes-fin");
+  if (filtroMesFin) {
+    filtroMesFin.addEventListener("change", async (e) => {
+      estado.mesFiltroFinanceiro = e.target.value || mesAtualIso;
+      await carregarAgendamentosMes(estado.unidade.id, estado.mesFiltroFinanceiro);
+      render();
+    });
+  }
+
+  const btnFecharCaixa = document.getElementById("btn-fechar-caixa");
+  if (btnFecharCaixa) {
+    btnFecharCaixa.addEventListener("click", () => {
+      const totalDiaConcluido = estado.agendamentos
+        .filter((a) => a.status_interno === "concluido")
+        .reduce((acc, a) => acc + Number(a.valor_total || 0), 0);
+      estado.avisoSistema = `Fechamento de caixa registrado para ${estado.dataFiltroAgenda}: ${formatarMoeda(totalDiaConcluido)}.`;
+      render();
+    });
+  }
+
+  const formEstilo = document.getElementById("form-estilo-titular");
+  if (formEstilo) {
+    const atualizarPrevia = () => {
+      const n = document.getElementById("estilo-nome")?.value || estado.unidade.nome;
+      const cp = document.getElementById("estilo-cor-primaria")?.value || "#0f4c5c";
+      const cd = document.getElementById("estilo-cor-destaque")?.value || "#15803d";
+      const imgPrev = document.getElementById("preview-logo-estilo");
+      if (imgPrev) imgPrev.src = gerarLogoDataUrl(n, cp, cd);
+    };
+
+    document.getElementById("estilo-nome")?.addEventListener("input", atualizarPrevia);
+    document.getElementById("estilo-cor-primaria")?.addEventListener("input", atualizarPrevia);
+    document.getElementById("estilo-cor-destaque")?.addEventListener("input", atualizarPrevia);
+
+    formEstilo.addEventListener("submit", async (e) => {
+      e.preventDefault();
+      if (!supabase) return;
+      const nome = document.getElementById("estilo-nome").value.trim();
+      const emailTitular = document.getElementById("estilo-email").value.trim();
+      const corPrimaria = document.getElementById("estilo-cor-primaria").value;
+      const corDestaque = document.getElementById("estilo-cor-destaque").value;
+      const logoSvg = gerarLogoDataUrl(nome, corPrimaria, corDestaque);
+
+      try {
+        const atualizada = await atualizarEstilizacaoUnidade(estado.unidade.id, {
+          nome,
+          email_titular: emailTitular || estado.unidade.email_titular || null,
+          cor_primaria: corPrimaria,
+          cor_destaque: corDestaque,
+          logo_svg_data: logoSvg,
+          cor_travada: true
+        });
+        estado.unidade = atualizada;
+        aplicarTemaUnidade(estado.unidade);
+        estado.avisoSistema = "Identidade, cores e logo salvos e travados com sucesso.";
+      } catch (err) {
+        estado.avisoSistema = `Erro ao salvar estilo: ${err.message}`;
+      }
+      render();
+    });
+  }
+
+  const btnDestravar = document.getElementById("btn-destravar-estilo");
+  if (btnDestravar) {
+    btnDestravar.addEventListener("click", async () => {
+      if (!supabase) return;
+      try {
+        const atualizada = await atualizarEstilizacaoUnidade(estado.unidade.id, {
+          cor_travada: false
+        });
+        estado.unidade = atualizada;
+        estado.avisoSistema = "Estilo destravado pelo ADM Geral para nova personalização.";
+      } catch (err) {
+        estado.avisoSistema = `Erro ao destravar estilo: ${err.message}`;
+      }
+      render();
+    });
+  }
+
+  document.querySelectorAll(".btn-definir-plano").forEach((btn) => {
+    btn.addEventListener("click", async () => {
+      const codigoPlano = btn.dataset.plano;
+      const planoObj = PLANOS_HORACERTA[codigoPlano];
+      if (!planoObj || !supabase) return;
+      try {
+        const atualizada = await atualizarEstilizacaoUnidade(estado.unidade.id, {
+          plano_faixa: planoObj.codigo,
+          valor_mensal: planoObj.valorMensal,
+          carencia_meses: planoObj.carenciaMeses
+        });
+        estado.unidade = atualizada;
+        estado.avisoSistema = `Plano "${planoObj.label}" (${formatarMoeda(planoObj.valorMensal)}/mês) aplicado à unidade.`;
+      } catch (err) {
+        estado.avisoSistema = `Erro ao atualizar plano: ${err.message}`;
+      }
+      render();
+    });
+  });
+
+  document.querySelectorAll(".btn-baixar-insumo").forEach((btn) => {
+    btn.addEventListener("click", async () => {
+      const id = btn.dataset.id;
+      const atual = Number(btn.dataset.qtd);
+      if (atual <= 0) return;
+      const atualizado = await atualizarQuantidadeInsumo(id, atual - 1);
+      estado.insumos = estado.insumos.map((item) => (item.id === id ? atualizado : item));
+      render();
+    });
+  });
 }
 
 function render() {
