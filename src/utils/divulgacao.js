@@ -1,4 +1,3 @@
-// Monta atalhos diretos de divulgação sem armazenar fotos pesadas no sistema
 export function construirLinksDivulgacao(unidade, linkAgendamento) {
   const texto = encodeURIComponent(
     `Agende seu horário na ${unidade.nome} pelo link: ${linkAgendamento}`
