@@ -1,3 +1,16 @@
+let moduloQrCache = null;
+
+async function carregarModuloQrOficial() {
+  if (moduloQrCache) return moduloQrCache;
+  try {
+    const mod = await import("https://esm.sh/qrcode@1");
+    moduloQrCache = mod?.default || mod || null;
+    return moduloQrCache;
+  } catch {
+    return null;
+  }
+}
+
 export function construirUrlBaseUnidade(slugUnidade, codigoAtendente = "") {
   const base = window.location.href.split("?")[0];
   const url = new URL(base);
@@ -32,50 +45,92 @@ export function construirLinkWhatsappRetorno({
     : `https://wa.me/?text=${texto}`;
 }
 
-export function gerarQrMatrixSvg(texto, tamanho = 156, cor = "#0f172a") {
-  // Gera matriz visual determinística estilizada em SVG (sem depender de API externa)
-  const cells = 21;
-  let hash = 2166136261;
-  for (let i = 0; i < texto.length; i++) {
-    hash ^= texto.charCodeAt(i);
-    hash = Math.imul(hash, 16777619);
-  }
+export function gerarQrFallbackSvg(texto, tamanho = 156, cor = "#0f172a") {
+  const size = 25;
+  const grid = Array.from({ length: size }, () => Array(size).fill(false));
 
-  const isFinder = (r, c) =>
-    (r < 7 && c < 7) || (r < 7 && c >= cells - 7) || (r >= cells - 7 && c < 7);
-
-  const finderFilled = (r, c) => {
-    const lr = r >= cells - 7 ? r - (cells - 7) : r;
-    const lc = c >= cells - 7 ? c - (cells - 7) : c;
-    return (
-      lr === 0 ||
-      lr === 6 ||
-      lc === 0 ||
-      lc === 6 ||
-      (lr >= 2 && lr <= 4 && lc >= 2 && lc <= 4)
-    );
+  const desenharFinder = (top, left) => {
+    for (let r = 0; r < 7; r++) {
+      for (let c = 0; c < 7; c++) {
+        const borda = r === 0 || r === 6 || c === 0 || c === 6;
+        const miolo = r >= 2 && r <= 4 && c >= 2 && c <= 4;
+        if (borda || miolo) {
+          grid[top + r][left + c] = true;
+        }
+      }
+    }
   };
 
+  desenharFinder(0, 0);
+  desenharFinder(0, size - 7);
+  desenharFinder(size - 7, 0);
+
+  for (let i = 8; i < size - 8; i++) {
+    grid[6][i] = i % 2 === 0;
+    grid[i][6] = i % 2 === 0;
+  }
+
+  const bytes = [];
+  let soma = 0;
+  for (let i = 0; i < texto.length; i++) {
+    const code = texto.charCodeAt(i) & 0xff;
+    bytes.push(code);
+    soma = (soma + code * (i + 1)) & 0xff;
+  }
+  bytes.push(texto.length & 0xff, soma);
+
+  const reservado = (r, c) =>
+    (r < 8 && c < 8) ||
+    (r < 8 && c >= size - 8) ||
+    (r >= size - 8 && c < 8) ||
+    r === 6 ||
+    c === 6;
+
+  let bitIndex = 0;
+  for (let r = 0; r < size; r++) {
+    for (let c = 0; c < size; c++) {
+      if (reservado(r, c)) continue;
+      const byteAtual = bytes[Math.floor(bitIndex / 8) % bytes.length];
+      const bit = (byteAtual >> (7 - (bitIndex % 8))) & 1;
+      grid[r][c] = bit === 1;
+      bitIndex++;
+    }
+  }
+
   let rects = "";
-  for (let r = 0; r < cells; r++) {
-    for (let c = 0; c < cells; c++) {
-      let ativo = false;
-      if (isFinder(r, c)) {
-        ativo = finderFilled(r, c);
-      } else {
-        const seed = (hash ^ (r * 73856093) ^ (c * 19349663) ^ texto.charCodeAt((r * cells + c) % texto.length)) >>> 0;
-        ativo = (seed % 3) === 0;
-      }
-      if (ativo) {
+  for (let r = 0; r < size; r++) {
+    for (let c = 0; c < size; c++) {
+      if (grid[r][c]) {
         rects += `<rect x="${c + 2}" y="${r + 2}" width="1" height="1" fill="${cor}" />`;
       }
     }
   }
 
-  const total = cells + 4;
+  const total = size + 4;
   return `data:image/svg+xml;utf8,${encodeURIComponent(
     `<svg xmlns="http://www.w3.org/2000/svg" width="${tamanho}" height="${tamanho}" viewBox="0 0 ${total} ${total}"><rect width="${total}" height="${total}" rx="2" fill="#ffffff"/>${rects}</svg>`
   )}`;
+}
+
+export async function gerarQrCodeDataUrl(texto, tamanho = 156, corEscura = "#0f172a") {
+  const qrLib = await carregarModuloQrOficial();
+  if (qrLib && typeof qrLib.toString === "function") {
+    try {
+      const svgString = await qrLib.toString(texto, {
+        type: "svg",
+        width: tamanho,
+        margin: 2,
+        color: {
+          dark: corEscura,
+          light: "#ffffff"
+        }
+      });
+      return `data:image/svg+xml;utf8,${encodeURIComponent(svgString)}`;
+    } catch {
+      // Continua para o fallback determinístico
+    }
+  }
+  return gerarQrFallbackSvg(texto, tamanho, corEscura);
 }
 
 export function construirLinksDivulgacao(unidade, linkAgendamento) {
