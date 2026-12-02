@@ -11,6 +11,18 @@ export async function buscarUnidadePorSlug(slug) {
   return data;
 }
 
+export async function atualizarEstilizacaoUnidade(unidadeId, dados) {
+  if (!supabase || !unidadeId) throw new Error("Supabase ou unidade não informada.");
+  const { data, error } = await supabase
+    .from("unidades")
+    .update(dados)
+    .eq("id", unidadeId)
+    .select("*")
+    .single();
+  if (error) throw error;
+  return data;
+}
+
 export async function listarServicosAtivos(unidadeId) {
   if (!supabase || !unidadeId) return [];
   const { data, error } = await supabase
