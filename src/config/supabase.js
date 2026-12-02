@@ -12,7 +12,10 @@ const SUPABASE_PUBLISHABLE_KEY =
   PARAMETROS_URL.get("sb_key") ||
   "sb_publishable_xwdsFxSCzEtY2cnxPxTL5g_b9Iu3_D2";
 
-export const supabase = createClient(SUPABASE_URL, SUPABASE_PUBLISHABLE_KEY);
+export const supabase =
+  SUPABASE_URL && SUPABASE_PUBLISHABLE_KEY
+    ? createClient(SUPABASE_URL, SUPABASE_PUBLISHABLE_KEY)
+    : null;
 
 export const PLANOS_HORACERTA = {
   "1_a_2": { label: "1 a 2 pessoas", valorMensal: 49.9, carenciaMeses: 6 },
