@@ -1,4 +1,12 @@
 import { supabase } from "../config/supabase.js";
+import { obterLimitesDiaIso, obterLimitesMesIso } from "../utils/agenda.js";
+
+function exigirUnidadeValida(unidadeId) {
+  if (!supabase) throw new Error("Supabase não configurado.");
+  if (!unidadeId || unidadeId === "demo") {
+    throw new Error("Unidade multi-tenant inválida ou não carregada.");
+  }
+}
 
 export async function buscarUnidadePorSlug(slug) {
   if (!supabase || !slug) return null;
@@ -6,17 +14,19 @@ export async function buscarUnidadePorSlug(slug) {
     .from("unidades")
     .select("*")
     .eq("slug", slug)
+    .eq("ativo", true)
     .single();
   if (error) throw error;
   return data;
 }
 
 export async function atualizarEstilizacaoUnidade(unidadeId, dados) {
-  if (!supabase || !unidadeId) throw new Error("Supabase ou unidade não informada.");
+  exigirUnidadeValida(unidadeId);
   const { data, error } = await supabase
     .from("unidades")
     .update(dados)
     .eq("id", unidadeId)
+    .eq("ativo", true)
     .select("*")
     .single();
   if (error) throw error;
@@ -24,7 +34,7 @@ export async function atualizarEstilizacaoUnidade(unidadeId, dados) {
 }
 
 export async function listarServicosAtivos(unidadeId) {
-  if (!supabase || !unidadeId) return [];
+  if (!supabase || !unidadeId || unidadeId === "demo") return [];
   const { data, error } = await supabase
     .from("servicos")
     .select("*")
@@ -35,39 +45,97 @@ export async function listarServicosAtivos(unidadeId) {
   return data || [];
 }
 
-export async function listarProfissionaisAtivos(unidadeId) {
-  if (!supabase || !unidadeId) return [];
-  const { data, error } = await supabase
+export async function listarProfissionaisUnidade(unidadeId, apenasAtivos = true) {
+  if (!supabase || !unidadeId || unidadeId === "demo") return [];
+  let query = supabase
     .from("profissionais")
     .select("*")
-    .eq("unidade_id", unidadeId)
-    .eq("ativo", true)
-    .order("nome");
+    .eq("unidade_id", unidadeId);
+
+  if (apenasAtivos) {
+    query = query.eq("ativo", true);
+  }
+
+  const { data, error } = await query.order("nome");
   if (error) throw error;
   return data || [];
 }
 
+export async function inserirProfissionalUnidade(unidadeId, dadosProfissional) {
+  exigirUnidadeValida(unidadeId);
+  const { data, error } = await supabase
+    .from("profissionais")
+    .insert({
+      ...dadosProfissional,
+      unidade_id: unidadeId
+    })
+    .select("*")
+    .single();
+  if (error) throw error;
+  return data;
+}
+
+export async function atualizarStatusProfissionalUnidade(unidadeId, profissionalId, ativo) {
+  exigirUnidadeValida(unidadeId);
+  const { data, error } = await supabase
+    .from("profissionais")
+    .update({ ativo })
+    .eq("id", profissionalId)
+    .eq("unidade_id", unidadeId)
+    .select("*")
+    .single();
+  if (error) throw error;
+  return data;
+}
+
 export async function listarAgendamentosDia(unidadeId, dataIso) {
-  if (!supabase || !unidadeId) return [];
-  const inicio = `${dataIso}T00:00:00.000Z`;
-  const fim = `${dataIso}T23:59:59.999Z`;
+  if (!supabase || !unidadeId || unidadeId === "demo") return [];
+  const { inicioIso, fimIso } = obterLimitesDiaIso(dataIso);
   const { data, error } = await supabase
     .from("agendamentos")
     .select("*")
     .eq("unidade_id", unidadeId)
-    .gte("data_hora_inicio", inicio)
-    .lte("data_hora_inicio", fim)
+    .gte("data_hora_inicio", inicioIso)
+    .lte("data_hora_inicio", fimIso)
     .order("data_hora_inicio");
   if (error) throw error;
   return data || [];
 }
 
-export async function criarSolicitacaoCliente(payload) {
-  if (!supabase) throw new Error("Supabase não configurado.");
+export async function listarAgendamentosMes(unidadeId, anoMes) {
+  if (!supabase || !unidadeId || unidadeId === "demo") return [];
+  const { inicioIso, fimIso } = obterLimitesMesIso(anoMes);
+  const { data, error } = await supabase
+    .from("agendamentos")
+    .select("*")
+    .eq("unidade_id", unidadeId)
+    .gte("data_hora_inicio", inicioIso)
+    .lte("data_hora_inicio", fimIso)
+    .order("data_hora_inicio");
+  if (error) throw error;
+  return data || [];
+}
+
+export async function atualizarStatusAgendamentoUnidade(unidadeId, agendamentoId, statusInterno) {
+  exigirUnidadeValida(unidadeId);
+  const { data, error } = await supabase
+    .from("agendamentos")
+    .update({ status_interno: statusInterno })
+    .eq("id", agendamentoId)
+    .eq("unidade_id", unidadeId)
+    .select("*")
+    .single();
+  if (error) throw error;
+  return data;
+}
+
+export async function criarSolicitacaoCliente(unidadeId, payload) {
+  exigirUnidadeValida(unidadeId);
   const { data, error } = await supabase
     .from("agendamentos")
     .insert({
       ...payload,
+      unidade_id: unidadeId,
       status_interno: "solicitado"
     })
     .select("id, data_hora_inicio, duracao_total_minutos, valor_total, servicos_resumo")
@@ -76,8 +144,42 @@ export async function criarSolicitacaoCliente(payload) {
   return data;
 }
 
+export async function registrarFechamentoCaixaUnidade(unidadeId, registro) {
+  if (!supabase || !unidadeId || unidadeId === "demo") return null;
+  try {
+    const { data, error } = await supabase
+      .from("fechamentos_caixa")
+      .insert({
+        unidade_id: unidadeId,
+        ...registro
+      })
+      .select("*")
+      .single();
+    if (error) return null;
+    return data;
+  } catch {
+    return null;
+  }
+}
+
+export async function listarFechamentosCaixaUnidade(unidadeId) {
+  if (!supabase || !unidadeId || unidadeId === "demo") return [];
+  try {
+    const { data, error } = await supabase
+      .from("fechamentos_caixa")
+      .select("*")
+      .eq("unidade_id", unidadeId)
+      .order("criado_em", { ascending: false })
+      .limit(10);
+    if (error) return [];
+    return data || [];
+  } catch {
+    return [];
+  }
+}
+
 export async function listarInsumos(unidadeId) {
-  if (!supabase || !unidadeId) return [];
+  if (!supabase || !unidadeId || unidadeId === "demo") return [];
   const { data, error } = await supabase
     .from("insumos")
     .select("*")
@@ -87,8 +189,8 @@ export async function listarInsumos(unidadeId) {
   return data || [];
 }
 
-export async function atualizarQuantidadeInsumo(insumoId, novaQuantidade) {
-  if (!supabase) throw new Error("Supabase não configurado.");
+export async function atualizarQuantidadeInsumo(unidadeId, insumoId, novaQuantidade) {
+  exigirUnidadeValida(unidadeId);
   const { data, error } = await supabase
     .from("insumos")
     .update({
@@ -96,6 +198,7 @@ export async function atualizarQuantidadeInsumo(insumoId, novaQuantidade) {
       atualizado_em: new Date().toISOString()
     })
     .eq("id", insumoId)
+    .eq("unidade_id", unidadeId)
     .select("*")
     .single();
   if (error) throw error;
