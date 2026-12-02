@@ -18,7 +18,43 @@ export const supabase =
     : null;
 
 export const PLANOS_HORACERTA = {
-  "1_a_2": { label: "1 a 2 pessoas", valorMensal: 49.9, carenciaMeses: 6 },
-  ate_5: { label: "Até 5 membros", valorMensal: 89.9, carenciaMeses: 6 },
-  acima_5: { label: "Mais de 5 membros", valorMensal: 139.9, carenciaMeses: 6 }
+  "1_a_2": {
+    codigo: "1_a_2",
+    label: "1 a 2 pessoas",
+    valorMensal: 49.9,
+    carenciaMeses: 6,
+    maxProfissionais: 2,
+    destaque: "Ideal para autônomo ou dupla",
+    itens: [
+      "Link de agendamento do cliente com cálculo automático de duração e valor",
+      "Planilha de horários do dia com confirmação/recusa e alerta sonoro",
+      "Controle de insumos e links de divulgação direta"
+    ]
+  },
+  ate_5: {
+    codigo: "ate_5",
+    label: "Até 5 membros",
+    valorMensal: 89.9,
+    carenciaMeses: 6,
+    maxProfissionais: 5,
+    destaque: "Para pequenas equipes e estúdios",
+    itens: [
+      "Tudo do plano 1 a 2 pessoas para até 5 profissionais ativos",
+      "Acesso individual por PIN para cada funcionário",
+      "Gráfico financeiro diário/mensal e fechamento de caixa"
+    ]
+  },
+  acima_5: {
+    codigo: "acima_5",
+    label: "Mais de 5 membros",
+    valorMensal: 139.9,
+    carenciaMeses: 6,
+    maxProfissionais: 999,
+    destaque: "Para operações maiores com múltiplos atendentes",
+    itens: [
+      "Equipe expandida acima de 5 membros com links individuais",
+      "Relatórios de fechamento diário e mensal consolidados",
+      "Gestão completa de agenda, insumos e identidade da unidade"
+    ]
+  }
 };
