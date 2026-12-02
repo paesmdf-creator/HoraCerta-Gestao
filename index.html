@@ -5,6 +5,11 @@
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
     <title>HoraCerta Gestão</title>
     <link rel="manifest" href="./manifest.webmanifest" />
+    <link
+      rel="icon"
+      type="image/svg+xml"
+      href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='64' height='64' viewBox='0 0 160 160'%3E%3Crect width='160' height='160' rx='32' fill='%230f4c5c'/%3E%3Ccircle cx='126' cy='34' r='18' fill='%2315803d'/%3E%3Ctext x='80' y='96' text-anchor='middle' fill='%23ffffff' font-family='sans-serif' font-size='54' font-weight='700'%3EHC%3C/text%3E%3C/svg%3E"
+    />
     <meta name="theme-color" content="#0f4c5c" />
     <style>
       :root {
@@ -31,6 +36,13 @@
         align-items: center;
         justify-content: space-between;
         gap: 12px;
+        flex-wrap: wrap;
+      }
+      .acoes-topo {
+        display: flex;
+        align-items: center;
+        gap: 8px;
+        flex-wrap: wrap;
       }
       main {
         max-width: 920px;
@@ -53,6 +65,8 @@
         padding: 10px 14px;
         font-weight: 600;
         cursor: pointer;
+        text-decoration: none;
+        display: inline-block;
       }
       .btn-secundario {
         background: transparent;
@@ -88,9 +102,12 @@
           <div id="subtitulo-unidade" style="font-size:12px;opacity:.9;">Agendamento e operação</div>
         </div>
       </div>
-      <button id="btn-alternar-visao" class="btn btn-secundario" style="color:#fff;border-color:rgba(255,255,255,.35);">
-        Acesso Equipe / ADM
-      </button>
+      <div class="acoes-topo">
+        <button id="btn-instalar-app" class="btn oculto" type="button">Instalar app</button>
+        <button id="btn-alternar-visao" class="btn btn-secundario" style="color:#fff;border-color:rgba(255,255,255,.35);" type="button">
+          Acesso Equipe / ADM
+        </button>
+      </div>
     </header>
 
     <main id="app-root"></main>
