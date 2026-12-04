@@ -3,9 +3,14 @@ import { obterLimitesDiaIso, obterLimitesMesIso } from "../utils/agenda.js";
 
 function exigirUnidadeValida(unidadeId) {
   if (!supabase) throw new Error("Supabase não configurado.");
-  if (!unidadeId || unidadeId === "demo") {
+  if (!unidadeId || String(unidadeId).trim() === "" || unidadeId === "demo") {
     throw new Error("Unidade multi-tenant inválida ou não carregada.");
   }
+}
+
+function numeroSeguro(valor, padrao = 0) {
+  const n = Number(valor);
+  return Number.isFinite(n) ? n : padrao;
 }
 
 export async function buscarUnidadePorSlug(slug) {
@@ -13,7 +18,7 @@ export async function buscarUnidadePorSlug(slug) {
   const { data, error } = await supabase
     .from("unidades")
     .select("*")
-    .eq("slug", slug)
+    .eq("slug", String(slug).trim())
     .eq("ativo", true)
     .single();
   if (error) throw error;
@@ -79,7 +84,7 @@ export async function atualizarStatusProfissionalUnidade(unidadeId, profissional
   exigirUnidadeValida(unidadeId);
   const { data, error } = await supabase
     .from("profissionais")
-    .update({ ativo })
+    .update({ ativo: Boolean(ativo) })
     .eq("id", profissionalId)
     .eq("unidade_id", unidadeId)
     .select("*")
@@ -118,6 +123,10 @@ export async function listarAgendamentosMes(unidadeId, anoMes) {
 
 export async function atualizarStatusAgendamentoUnidade(unidadeId, agendamentoId, statusInterno) {
   exigirUnidadeValida(unidadeId);
+  const permitidos = ["solicitado", "confirmado", "concluido", "cancelado"];
+  if (!permitidos.includes(statusInterno)) {
+    throw new Error("Status de agendamento inválido.");
+  }
   const { data, error } = await supabase
     .from("agendamentos")
     .update({ status_interno: statusInterno })
@@ -191,7 +200,9 @@ export async function listarInsumos(unidadeId) {
 
 export async function atualizarQuantidadeInsumo(unidadeId, insumoId, novoSaldo) {
   exigirUnidadeValida(unidadeId);
-  const saldoLimpo = Math.max(0, Number(novoSaldo));
+  if (!insumoId) throw new Error("Insumo inválido.");
+
+  const saldoLimpo = Math.max(0, numeroSeguro(novoSaldo, 0));
 
   const { data: atualRow, error: erroLeitura } = await supabase
     .from("insumos")
@@ -202,9 +213,9 @@ export async function atualizarQuantidadeInsumo(unidadeId, insumoId, novoSaldo) 
 
   if (erroLeitura) throw erroLeitura;
 
-  const saldoAnterior = Number(atualRow?.saldo ?? saldoLimpo + 1);
+  const saldoAnterior = numeroSeguro(atualRow?.saldo, saldoLimpo + 1);
   const deltaBaixado = Math.max(0, saldoAnterior - saldoLimpo);
-  const consumidoAtual = Number(atualRow?.consumido ?? 0);
+  const consumidoAtual = numeroSeguro(atualRow?.consumido, 0);
 
   const { data, error } = await supabase
     .from("insumos")
