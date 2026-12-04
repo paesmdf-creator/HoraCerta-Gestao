@@ -111,6 +111,7 @@ window.addEventListener("appinstalled", () => {
 
 btnAlternarVisao.addEventListener("click", () => {
   estado.modoInterno = !estado.modoInterno;
+  estado.erroLogin = "";
   btnAlternarVisao.textContent = estado.modoInterno ? "Visão do Cliente" : "Acesso Equipe / ADM";
   render();
 });
@@ -307,6 +308,11 @@ function renderVisaoCliente() {
     estado.profissionais[0] ||
     null;
 
+  const profissionalAtivoId =
+    profissionalPreSelecionado && codigoAtendenteLink
+      ? profissionalPreSelecionado.id
+      : estado.profissionais[0]?.id || "";
+
   const blocos = gerarBlocos30Min(estado.dataAgendamentoCliente);
   const linkUnidadeAtual = construirUrlBaseUnidade(estado.unidade.slug, codigoAtendenteLink);
   const whatsSalvarContato = construirLinkWhatsappRetorno({
@@ -336,19 +342,19 @@ function renderVisaoCliente() {
       }
       <form id="form-cliente" class="grid-2">
         <div>
-          <label>Seu nome</label>
+          <label for="cli-nome">Seu nome</label>
           <input type="text" id="cli-nome" required placeholder="Ex.: Maria Silva" />
         </div>
         <div>
-          <label>WhatsApp / contato</label>
+          <label for="cli-contato">WhatsApp / contato</label>
           <input type="text" id="cli-contato" placeholder="(13) 99999-9999" />
         </div>
         <div>
-          <label>Data desejada (hoje ou agendamento futuro)</label>
+          <label for="cli-data">Data desejada (hoje ou agendamento futuro)</label>
           <input type="date" id="cli-data" min="${hojeIso}" value="${estado.dataAgendamentoCliente}" required />
         </div>
         <div>
-          <label>Profissional</label>
+          <label for="cli-profissional">Profissional</label>
           <select id="cli-profissional" ${profissionalPreSelecionado && codigoAtendenteLink ? "disabled" : ""}>
             ${
               estado.profissionais.length
@@ -356,7 +362,7 @@ function renderVisaoCliente() {
                     .map(
                       (p) =>
                         `<option value="${p.id}" ${
-                          profissionalPreSelecionado?.id === p.id ? "selected" : ""
+                          String(p.id) === String(profissionalAtivoId) ? "selected" : ""
                         }>${p.nome}</option>`
                     )
                     .join("")
@@ -365,7 +371,7 @@ function renderVisaoCliente() {
           </select>
         </div>
         <div>
-          <label>Horário disponível (30 min)</label>
+          <label for="cli-horario">Horário disponível (30 min)</label>
           <select id="cli-horario">
             ${blocos.map((b) => `<option value="${b.iso}">${b.hora}</option>`).join("")}
           </select>
@@ -378,8 +384,8 @@ function renderVisaoCliente() {
                 ? estado.servicos
                     .map(
                       (s) => `
-              <label style="display:flex;align-items:center;gap:6px;border:1px solid var(--borda-suave);padding:8px 10px;border-radius:8px;">
-                <input type="checkbox" class="chk-servico" value="${s.id}" data-duracao="${s.duracao_minutos}" data-valor="${s.valor}" data-nome="${s.nome}" />
+              <label style="display:flex;align-items:center;gap:6px;border:1px solid var(--borda-suave);padding:8px 10px;border-radius:8px;margin-bottom:0;">
+                <input type="checkbox" class="chk-servico" value="${s.id}" data-duracao="${s.duracao_minutos}" data-valor="${s.valor}" data-nome="${s.nome}" style="width:auto;" />
                 <span>${s.nome} (${s.duracao_minutos} min — ${formatarMoeda(s.valor)})</span>
               </label>
             `
@@ -408,16 +414,7 @@ function renderVisaoCliente() {
     </section>
   `;
 
-  document.getElementById("cli-data").addEventListener("change", async (e) => {
-    estado.dataAgendamentoCliente = e.target.value || hojeIso;
-    estado.agendamentosClienteDia = await listarAgendamentosDia(
-      estado.unidade.id,
-      estado.dataAgendamentoCliente
-    );
-    render();
-  });
-
-  const atualizarResumo = () => {
+  const atualizarResumoEHorarios = () => {
     const marcados = [...document.querySelectorAll(".chk-servico:checked")].map((el) => ({
       id: el.value,
       nome: el.dataset.nome,
@@ -427,18 +424,68 @@ function renderVisaoCliente() {
     const totais = calcularTotaisServicos(marcados);
     document.getElementById("resumo-totais").textContent =
       `Total: ${totais.duracaoTotalMinutos} min | ${formatarMoeda(totais.valorTotal)}`;
+
+    const profSelecionado =
+      profissionalPreSelecionado && codigoAtendenteLink
+        ? profissionalPreSelecionado.id
+        : document.getElementById("cli-profissional")?.value;
+
+    const agsProf = estado.agendamentosClienteDia.filter(
+      (a) => String(a.profissional_id) === String(profSelecionado)
+    );
+    const duracaoRef = totais.duracaoTotalMinutos > 0 ? totais.duracaoTotalMinutos : 30;
+    const selectHorario = document.getElementById("cli-horario");
+    if (selectHorario) {
+      const valorAnterior = selectHorario.value;
+      selectHorario.innerHTML = blocos
+        .map((b) => {
+          const ocupado = profSelecionado
+            ? horarioOcupado(b.iso, duracaoRef, agsProf)
+            : false;
+          return `<option value="${b.iso}" ${ocupado ? "disabled" : ""}>${b.hora}${
+            ocupado ? " (Ocupado)" : ""
+          }</option>`;
+        })
+        .join("");
+
+      const optAnterior = [...selectHorario.options].find(
+        (o) => o.value === valorAnterior && !o.disabled
+      );
+      if (optAnterior) {
+        selectHorario.value = valorAnterior;
+      } else {
+        const primeiraLivre = [...selectHorario.options].find((o) => !o.disabled);
+        if (primeiraLivre) selectHorario.value = primeiraLivre.value;
+      }
+    }
+
     return { marcados, totais };
   };
 
-  document.querySelectorAll(".chk-servico").forEach((el) => {
-    el.addEventListener("change", atualizarResumo);
+  document.getElementById("cli-data").addEventListener("change", async (e) => {
+    estado.dataAgendamentoCliente = e.target.value || hojeIso;
+    estado.agendamentosClienteDia = await listarAgendamentosDia(
+      estado.unidade.id,
+      estado.dataAgendamentoCliente
+    );
+    renderVisaoCliente();
   });
+
+  document.getElementById("cli-profissional")?.addEventListener("change", () => {
+    atualizarResumoEHorarios();
+  });
+
+  document.querySelectorAll(".chk-servico").forEach((el) => {
+    el.addEventListener("change", atualizarResumoEHorarios);
+  });
+
+  atualizarResumoEHorarios();
 
   document.getElementById("form-cliente").addEventListener("submit", async (e) => {
     e.preventDefault();
     if (estado.salvando) return;
 
-    const { marcados, totais } = atualizarResumo();
+    const { marcados, totais } = atualizarResumoEHorarios();
     if (!marcados.length) {
       document.getElementById("msg-cliente").textContent = "Selecione ao menos 1 serviço.";
       return;
@@ -455,7 +502,9 @@ function renderVisaoCliente() {
     }
 
     const inicioIso = document.getElementById("cli-horario").value;
-    const agsProf = estado.agendamentosClienteDia.filter((a) => a.profissional_id === profissionalId);
+    const agsProf = estado.agendamentosClienteDia.filter(
+      (a) => String(a.profissional_id) === String(profissionalId)
+    );
 
     if (horarioOcupado(inicioIso, totais.duracaoTotalMinutos, agsProf)) {
       document.getElementById("msg-cliente").textContent =
@@ -484,7 +533,7 @@ function renderVisaoCliente() {
       });
       tocarAlertaSolicitacao();
 
-      const profObj = estado.profissionais.find((p) => p.id === profissionalId);
+      const profObj = estado.profissionais.find((p) => String(p.id) === String(profissionalId));
       const linkDiretoProf = construirUrlBaseUnidade(estado.unidade.slug, profObj?.codigo_link || "");
       estado.ultimoLinkRetornoCliente = construirLinkWhatsappRetorno({
         nomeUnidade: estado.unidade.nome,
@@ -514,17 +563,24 @@ function renderVisaoCliente() {
 
 async function validarAdmMasterSupabase(credencial) {
   if (!supabase || !credencial) return null;
+  const termo = String(credencial).trim();
+  if (!termo) return null;
 
-  // Ajuste o nome da tabela e das colunas conforme o cadastro real do ADM Master no Supabase.
   const { data, error } = await supabase
     .from("perfis")
     .select("*")
-    .or(`role.eq.adm_master,perfil.eq.adm_master`)
-    .limit(5);
+    .limit(50);
 
   if (error || !Array.isArray(data) || !data.length) return null;
 
-  const encontrado = data.find((row) => {
+  const masters = data.filter((row) => {
+    const roleVal = String(row.role || row.perfil || "").trim().toLowerCase();
+    return roleVal === "adm_master" || roleVal === "master";
+  });
+
+  if (!masters.length) return null;
+
+  const encontrado = masters.find((row) => {
     const candidatos = [
       row.chave_acesso,
       row.chave,
@@ -532,10 +588,10 @@ async function validarAdmMasterSupabase(credencial) {
       row.codigo,
       row.email
     ]
-      .filter((v) => v !== undefined && v !== null)
+      .filter((v) => v !== undefined && v !== null && String(v).trim() !== "")
       .map((v) => String(v).trim());
 
-    return candidatos.includes(credencial) || candidatos.some((c) => c.toLowerCase() === credencial.toLowerCase());
+    return candidatos.some((c) => c.toLowerCase() === termo.toLowerCase());
   });
 
   if (!encontrado) return null;
@@ -553,7 +609,7 @@ function renderTelaAutenticacaoInterna() {
       </p>
       <form id="form-acesso-interno" class="grid-2">
         <div>
-          <label>Tipo de acesso</label>
+          <label for="login-perfil">Tipo de acesso</label>
           <select id="login-perfil">
             <option value="funcionario">Funcionário (Login / PIN individual)</option>
             <option value="titular">Titular da Unidade</option>
@@ -561,7 +617,7 @@ function renderTelaAutenticacaoInterna() {
           </select>
         </div>
         <div id="campo-funcionario-select">
-          <label>Funcionário cadastrado</label>
+          <label for="login-funcionario-id">Funcionário cadastrado</label>
           <select id="login-funcionario-id">
             ${
               listaProf.length
@@ -576,7 +632,7 @@ function renderTelaAutenticacaoInterna() {
           </select>
         </div>
         <div>
-          <label id="label-credencial">PIN individual do funcionário</label>
+          <label id="label-credencial" for="login-credencial">PIN individual do funcionário</label>
           <input type="password" id="login-credencial" required placeholder="Digite o PIN (ex.: 1234)" />
         </div>
         <div style="grid-column:1 / -1;display:flex;align-items:center;gap:10px;flex-wrap:wrap;">
@@ -650,8 +706,13 @@ function renderTelaAutenticacaoInterna() {
     }
 
     if (perfil === "titular") {
+      const emailDigitado = credencial.toLowerCase();
       const emailTitular = (estado.unidade.email_titular || "").trim().toLowerCase();
-      if (!emailTitular || credencial.toLowerCase() === emailTitular || credencial.includes("@")) {
+      const valido = emailTitular
+        ? emailDigitado === emailTitular
+        : emailDigitado.includes("@");
+
+      if (valido) {
         estado.nivelAcesso = "titular";
         estado.usuarioAutenticado = credencial;
         estado.funcionarioLogado = null;
@@ -660,7 +721,7 @@ function renderTelaAutenticacaoInterna() {
         render();
         return;
       }
-      estado.erroLogin = "Informe um e-mail válido do titular.";
+      estado.erroLogin = "E-mail não corresponde ao titular cadastrado para esta unidade.";
       render();
       return;
     }
@@ -726,7 +787,7 @@ function renderGraficoBarrasSvg(titulo, itens) {
 function renderAbaAgenda() {
   const ehFuncionario = estado.nivelAcesso === "funcionario" && estado.funcionarioLogado;
   const baseAgendamentos = ehFuncionario
-    ? estado.agendamentos.filter((a) => a.profissional_id === estado.funcionarioLogado.id)
+    ? estado.agendamentos.filter((a) => String(a.profissional_id) === String(estado.funcionarioLogado.id))
     : estado.profissionalFiltroAgenda !== "todos"
     ? estado.agendamentos.filter((a) => String(a.profissional_id) === String(estado.profissionalFiltroAgenda))
     : estado.agendamentos;
@@ -735,8 +796,8 @@ function renderAbaAgenda() {
     ? baseAgendamentos
         .map((ag) => {
           const profObj =
-            estado.profissionais.find((p) => p.id === ag.profissional_id) ||
-            estado.todosProfissionais.find((p) => p.id === ag.profissional_id);
+            estado.profissionais.find((p) => String(p.id) === String(ag.profissional_id)) ||
+            estado.todosProfissionais.find((p) => String(p.id) === String(ag.profissional_id));
           const profNome = profObj?.nome || "Profissional";
           const linkRetornoProf = construirUrlBaseUnidade(estado.unidade.slug, profObj?.codigo_link || "");
           const whatsRetorno = construirLinkWhatsappRetorno({
@@ -819,7 +880,7 @@ function renderAbaAgenda() {
               : ""
           }
           <button type="button" id="btn-testar-som" class="btn btn-secundario" style="padding:7px 12px;font-size:13px;">Testar alerta sonoro</button>
-          <label for="filtro-data-agenda" style="font-size:14px;">Data:</label>
+          <label for="filtro-data-agenda" style="font-size:14px;margin-bottom:0;">Data:</label>
           <input type="date" id="filtro-data-agenda" value="${estado.dataFiltroAgenda}" style="width:auto;" />
         </div>
       </div>
@@ -909,19 +970,19 @@ function renderAbaEquipe() {
       }
       <form id="form-novo-profissional" class="grid-2" style="margin-bottom:16px;">
         <div>
-          <label>Nome do funcionário</label>
+          <label for="prof-nome">Nome do funcionário</label>
           <input type="text" id="prof-nome" required placeholder="Ex.: Ana Souza" />
         </div>
         <div>
-          <label>Especialidade / função</label>
+          <label for="prof-especialidade">Especialidade / função</label>
           <input type="text" id="prof-especialidade" placeholder="Ex.: Barbeiro / Cabeleireira / Tosador" />
         </div>
         <div>
-          <label>Login / código individual</label>
+          <label for="prof-codigo">Login / código individual</label>
           <input type="text" id="prof-codigo" placeholder="Ex.: ana-souza" />
         </div>
         <div>
-          <label>PIN individual (acesso exclusivo do funcionário)</label>
+          <label for="prof-pin">PIN individual (acesso exclusivo do funcionário)</label>
           <input type="text" id="prof-pin" required placeholder="Ex.: 1234" value="1234" />
         </div>
         <div style="grid-column:1 / -1;">
@@ -990,7 +1051,7 @@ function renderAbaFinanceiro() {
       <div style="display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap;margin-bottom:12px;">
         <h3 style="margin:0;">Financeiro Diário, Mensal e Fechamento de Caixa</h3>
         <div style="display:flex;align-items:center;gap:8px;">
-          <label for="filtro-mes-fin" style="font-size:14px;">Mês:</label>
+          <label for="filtro-mes-fin" style="font-size:14px;margin-bottom:0;">Mês:</label>
           <input type="month" id="filtro-mes-fin" value="${estado.mesFiltroFinanceiro}" style="width:auto;" />
         </div>
       </div>
@@ -1048,19 +1109,19 @@ function renderAbaEstiloUnico() {
       </div>
       <form id="form-estilo-titular" class="grid-2">
         <div>
-          <label>Nome da unidade</label>
+          <label for="estilo-nome">Nome da unidade</label>
           <input type="text" id="estilo-nome" value="${estado.unidade.nome || ""}" ${travado ? "disabled" : ""} required />
         </div>
         <div>
-          <label>E-mail do titular</label>
+          <label for="estilo-email">E-mail do titular</label>
           <input type="email" id="estilo-email" value="${estado.unidade.email_titular || ""}" ${travado ? "disabled" : ""} placeholder="titular@unidade.com" />
         </div>
         <div>
-          <label>Cor primária</label>
+          <label for="estilo-cor-primaria">Cor primária</label>
           <input type="color" id="estilo-cor-primaria" value="${estado.unidade.cor_primaria || "#0f4c5c"}" ${travado ? "disabled" : ""} />
         </div>
         <div>
-          <label>Cor de destaque</label>
+          <label for="estilo-cor-destaque">Cor de destaque</label>
           <input type="color" id="estilo-cor-destaque" value="${estado.unidade.cor_destaque || "#15803d"}" ${travado ? "disabled" : ""} />
         </div>
         <div style="grid-column:1 / -1;display:flex;gap:10px;flex-wrap:wrap;">
@@ -1145,7 +1206,9 @@ function renderAbaInsumos() {
           (ins) => `
           <div style="display:flex;align-items:center;justify-content:space-between;padding:8px 0;border-bottom:1px solid var(--borda-suave);">
             <span><strong>${ins.nome}</strong> — Restam: <strong>${ins.quantidade_atual}</strong> ${ins.unidade_medida}</span>
-            <button type="button" class="btn btn-secundario btn-baixar-insumo" data-id="${ins.id}" data-qtd="${ins.quantidade_atual}">Vender / Baixar 1</button>
+            <button type="button" class="btn btn-secundario btn-baixar-insumo" data-id="${ins.id}" data-qtd="${ins.quantidade_atual}" ${
+              Number(ins.quantidade_atual) <= 0 ? "disabled" : ""
+            }>Vender / Baixar 1</button>
           </div>
         `
         )
@@ -1169,7 +1232,7 @@ function renderVisaoInterna() {
   const planoAtual = obterPlanoAtivo();
   const contagemPorProf = estado.profissionais.map((prof) => {
     const total = estado.agendamentos.filter(
-      (a) => a.profissional_id === prof.id && a.status_interno !== "cancelado"
+      (a) => String(a.profissional_id) === String(prof.id) && a.status_interno !== "cancelado"
     ).length;
     return { nome: prof.nome, total };
   });
