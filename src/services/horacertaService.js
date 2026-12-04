@@ -189,12 +189,12 @@ export async function listarInsumos(unidadeId) {
   return data || [];
 }
 
-export async function atualizarQuantidadeInsumo(unidadeId, insumoId, novaQuantidade) {
+export async function atualizarQuantidadeInsumo(unidadeId, insumoId, novoSaldo) {
   exigirUnidadeValida(unidadeId);
   const { data, error } = await supabase
     .from("insumos")
     .update({
-      quantidade_atual: Math.max(0, Number(novaQuantidade)),
+      saldo: Math.max(0, Number(novoSaldo)),
       atualizado_em: new Date().toISOString()
     })
     .eq("id", insumoId)
