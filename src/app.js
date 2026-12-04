@@ -31,7 +31,6 @@ import {
   registrarFechamentoCaixaUnidade
 } from "./services/horacertaService.js";
 
-const CHAVE_ADM_GERAL = "HORACERTA-ADM";
 const params = new URLSearchParams(window.location.search);
 const slugUnidade = params.get("unidade") || "demo-unidade";
 const codigoAtendenteLink = params.get("atendente") || "";
@@ -513,6 +512,36 @@ function renderVisaoCliente() {
   });
 }
 
+async function validarAdmMasterSupabase(credencial) {
+  if (!supabase || !credencial) return null;
+
+  // Ajuste o nome da tabela e das colunas conforme o cadastro real do ADM Master no Supabase.
+  const { data, error } = await supabase
+    .from("perfis")
+    .select("*")
+    .or(`role.eq.adm_master,perfil.eq.adm_master`)
+    .limit(5);
+
+  if (error || !Array.isArray(data) || !data.length) return null;
+
+  const encontrado = data.find((row) => {
+    const candidatos = [
+      row.chave_acesso,
+      row.chave,
+      row.pin,
+      row.codigo,
+      row.email
+    ]
+      .filter((v) => v !== undefined && v !== null)
+      .map((v) => String(v).trim());
+
+    return candidatos.includes(credencial) || candidatos.some((c) => c.toLowerCase() === credencial.toLowerCase());
+  });
+
+  if (!encontrado) return null;
+  return encontrado.nome || encontrado.email || "ADM Master";
+}
+
 function renderTelaAutenticacaoInterna() {
   const listaProf = estado.todosProfissionais.length ? estado.todosProfissionais : estado.profissionais;
 
@@ -520,7 +549,7 @@ function renderTelaAutenticacaoInterna() {
     <section class="card">
       <h2>Acesso ao Sistema — ${estado.unidade.nome}</h2>
       <p style="color:var(--texto-suave);margin:6px 0 14px;">
-        Selecione o perfil: funcionário (apenas login/PIN individual), titular da unidade ou ADM geral.
+        Selecione o perfil: funcionário (apenas login/PIN individual), titular da unidade ou ADM Master.
       </p>
       <form id="form-acesso-interno" class="grid-2">
         <div>
@@ -528,7 +557,7 @@ function renderTelaAutenticacaoInterna() {
           <select id="login-perfil">
             <option value="funcionario">Funcionário (Login / PIN individual)</option>
             <option value="titular">Titular da Unidade</option>
-            <option value="adm">ADM Geral</option>
+            <option value="adm">ADM Master</option>
           </select>
         </div>
         <div id="campo-funcionario-select">
@@ -552,7 +581,7 @@ function renderTelaAutenticacaoInterna() {
         </div>
         <div style="grid-column:1 / -1;display:flex;align-items:center;gap:10px;flex-wrap:wrap;">
           <button type="submit" class="btn">Entrar</button>
-          <span style="font-size:13px;color:var(--texto-suave);">Chave ADM Geral: <strong>${CHAVE_ADM_GERAL}</strong></span>
+          <span style="font-size:13px;color:var(--texto-suave);">Acesso validado pelo cadastro <strong>ADM Master</strong> no Supabase.</span>
         </div>
         ${
           estado.erroLogin
@@ -582,9 +611,9 @@ function renderTelaAutenticacaoInterna() {
       inputCred.placeholder = "Ex.: titular@unidade.com";
     } else {
       campoFunc.classList.add("oculto");
-      labelCred.textContent = "Chave de acesso ADM Geral";
+      labelCred.textContent = "Credencial / E-mail / Chave do ADM Master";
       inputCred.type = "password";
-      inputCred.placeholder = CHAVE_ADM_GERAL;
+      inputCred.placeholder = "Credencial cadastrada do ADM Master";
     }
   };
 
@@ -598,16 +627,24 @@ function renderTelaAutenticacaoInterna() {
     estado.erroLogin = "";
 
     if (perfil === "adm") {
-      if (credencial === CHAVE_ADM_GERAL || credencial.toLowerCase() === "adm-geral") {
+      if (!supabase) {
+        estado.erroLogin = "Conexão com o Supabase não configurada.";
+        render();
+        return;
+      }
+
+      const nomeMaster = await validarAdmMasterSupabase(credencial);
+      if (nomeMaster) {
         estado.nivelAcesso = "adm";
-        estado.usuarioAutenticado = "ADM Geral";
+        estado.usuarioAutenticado = nomeMaster;
         estado.funcionarioLogado = null;
         estado.abaInterna = "planos";
         await prepararQrCodesVisiveis();
         render();
         return;
       }
-      estado.erroLogin = "Chave de ADM Geral incorreta.";
+
+      estado.erroLogin = "Credencial do ADM Master inválida ou não cadastrada no Supabase.";
       render();
       return;
     }
@@ -1034,7 +1071,7 @@ function renderAbaEstiloUnico() {
           }
           ${
             estado.nivelAcesso === "adm" && estado.unidade.cor_travada
-              ? `<button type="button" id="btn-destravar-estilo" class="btn btn-secundario">ADM Geral: Destravar estilo</button>`
+              ? `<button type="button" id="btn-destravar-estilo" class="btn btn-secundario">ADM Master: Destravar estilo</button>`
               : ""
           }
         </div>
@@ -1047,7 +1084,7 @@ function renderAbaPlanosAdm() {
   const planosLista = Object.values(PLANOS_HORACERTA);
   return `
     <section class="card">
-      <h3>Planos HoraCerta Gestão — Apresentação ao Responsável (ADM Geral)</h3>
+      <h3>Planos HoraCerta Gestão — Apresentação ao Responsável (ADM Master)</h3>
       <p style="color:var(--texto-suave);font-size:14px;margin-bottom:14px;">
         Unidade atual: <strong>${estado.unidade.nome}</strong> (${estado.unidade.slug}) • Plano ativo: <strong>${PLANOS_HORACERTA[estado.unidade.plano_faixa]?.label || "1 a 2 pessoas"}</strong> • Carência: <strong>${estado.unidade.carencia_meses} meses</strong>.
       </p>
@@ -1235,7 +1272,7 @@ function renderVisaoInterna() {
         const locais = obterFechamentosLocais();
         estado.fechamentosCaixa = fechBanco.length ? fechBanco : locais;
       }
-      if (estado.abaInterna === "divulgacao") {
+      if (estado.abaInterna === "divulgacao" || estado.abaInterna === "agenda") {
         await prepararQrCodesVisiveis();
       }
       render();
@@ -1244,13 +1281,13 @@ function renderVisaoInterna() {
 
   document.querySelectorAll(".btn-copiar-link").forEach((btn) => {
     btn.addEventListener("click", async () => {
-      const link = btn.dataset.link;
+      const link = btn.dataset.link || "";
       if (!link) return;
       try {
         await navigator.clipboard.writeText(link);
         estado.avisoSistema = `Link copiado: ${link}`;
       } catch {
-        estado.avisoSistema = `Link: ${link}`;
+        estado.avisoSistema = `Link direto: ${link}`;
       }
       render();
     });
@@ -1260,7 +1297,7 @@ function renderVisaoInterna() {
   if (btnSom) {
     btnSom.addEventListener("click", () => {
       tocarAlertaSolicitacao();
-      estado.avisoSistema = "Alerta sonoro disparado.";
+      estado.avisoSistema = "Alerta sonoro testado.";
       render();
     });
   }
@@ -1480,7 +1517,7 @@ function renderVisaoInterna() {
           cor_travada: false
         });
         estado.unidade = atualizada;
-        estado.avisoSistema = "Estilo destravado pelo ADM Geral para nova personalização.";
+        estado.avisoSistema = "Estilo destravado pelo ADM Master para nova personalização.";
       } catch (err) {
         estado.avisoSistema = `Erro ao destravar estilo: ${err.message}`;
       }
