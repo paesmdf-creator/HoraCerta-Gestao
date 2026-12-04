@@ -183,7 +183,7 @@ export async function listarInsumos(unidadeId) {
   const { data, error } = await supabase
     .from("insumos")
     .select("*")
-    .eq("unidade_id", unidadeId)
+    .eq("loja_id", String(unidadeId))
     .order("nome");
   if (error) throw error;
   return data || [];
@@ -191,14 +191,30 @@ export async function listarInsumos(unidadeId) {
 
 export async function atualizarQuantidadeInsumo(unidadeId, insumoId, novoSaldo) {
   exigirUnidadeValida(unidadeId);
+  const saldoLimpo = Math.max(0, Number(novoSaldo));
+
+  const { data: atualRow, error: erroLeitura } = await supabase
+    .from("insumos")
+    .select("saldo, consumido")
+    .eq("id", String(insumoId))
+    .eq("loja_id", String(unidadeId))
+    .single();
+
+  if (erroLeitura) throw erroLeitura;
+
+  const saldoAnterior = Number(atualRow?.saldo ?? saldoLimpo + 1);
+  const deltaBaixado = Math.max(0, saldoAnterior - saldoLimpo);
+  const consumidoAtual = Number(atualRow?.consumido ?? 0);
+
   const { data, error } = await supabase
     .from("insumos")
     .update({
-      saldo: Math.max(0, Number(novoSaldo)),
+      saldo: saldoLimpo,
+      consumido: consumidoAtual + deltaBaixado,
       atualizado_em: new Date().toISOString()
     })
-    .eq("id", insumoId)
-    .eq("unidade_id", unidadeId)
+    .eq("id", String(insumoId))
+    .eq("loja_id", String(unidadeId))
     .select("*")
     .single();
   if (error) throw error;
