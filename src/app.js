@@ -31,6 +31,9 @@ import {
   registrarFechamentoCaixaUnidade
 } from "./services/horacertaService.js";
 
+const CARENCIA_PADRAO_MESES = 6;
+const TOLERANCIA_ATRASO_DIAS = 5;
+
 const params = new URLSearchParams(window.location.search);
 const slugUnidade = (params.get("unidade") || "demo-unidade").trim();
 const codigoAtendenteLink = (params.get("atendente") || "").trim();
@@ -64,7 +67,11 @@ const estado = {
     email_titular: "",
     plano_faixa: "1_a_2",
     valor_mensal: 49.9,
-    carencia_meses: 6,
+    carencia_meses: CARENCIA_PADRAO_MESES,
+    data_inicio_ciclo: hojeIso,
+    data_vencimento: null,
+    status_assinatura: "ativo",
+    bloqueado_por_atraso: false,
     cor_primaria: "#0f4c5c",
     cor_destaque: "#15803d",
     cor_travada: false,
@@ -93,6 +100,113 @@ function escaparHtml(valor) {
 
 function temAcessoAdm() {
   return estado.nivelAcesso === "adm" && Boolean(estado.usuarioAutenticado);
+}
+
+function parseDataSegura(valor) {
+  if (!valor) return null;
+  if (valor instanceof Date && !Number.isNaN(valor.getTime())) return valor;
+  const texto = String(valor).trim();
+  if (/^\d{4}-\d{2}-\d{2}$/.test(texto)) {
+    const [ano, mes, dia] = texto.split("-").map(Number);
+    const d = new Date(ano, mes - 1, dia, 12, 0, 0, 0);
+    return Number.isNaN(d.getTime()) ? null : d;
+  }
+  const d = new Date(texto);
+  return Number.isNaN(d.getTime()) ? null : d;
+}
+
+function adicionarMesesData(dataBase, meses) {
+  const base = parseDataSegura(dataBase) || new Date();
+  const copia = new Date(base.getTime());
+  copia.setMonth(copia.getMonth() + Number(meses || 0));
+  return copia;
+}
+
+function diferencaDiasCorridos(dataVencimento, dataReferencia = new Date()) {
+  const venc = parseDataSegura(dataVencimento);
+  const ref = parseDataSegura(dataReferencia) || new Date();
+  if (!venc) return 0;
+
+  const inicioDiaVenc = new Date(venc.getFullYear(), venc.getMonth(), venc.getDate()).getTime();
+  const inicioDiaRef = new Date(ref.getFullYear(), ref.getMonth(), ref.getDate()).getTime();
+  return Math.floor((inicioDiaRef - inicioDiaVenc) / 86400000);
+}
+
+function avaliarSituacaoAssinatura(unidade = {}) {
+  const carenciaMeses = Number(unidade.carencia_meses ?? CARENCIA_PADRAO_MESES) || CARENCIA_PADRAO_MESES;
+  const statusExplicitado = String(unidade.status_assinatura || "").toLowerCase();
+
+  const inicioCiclo = parseDataSegura(
+    unidade.data_inicio_ciclo || unidade.criado_em || unidade.created_at
+  );
+  const fimCarencia = inicioCiclo ? adicionarMesesData(inicioCiclo, carenciaMeses) : null;
+
+  const dataVencimento = parseDataSegura(
+    unidade.data_vencimento || unidade.vencimento_em || unidade.proximo_vencimento
+  );
+
+  const diasAtraso = dataVencimento ? diferencaDiasCorridos(dataVencimento, new Date()) : 0;
+  const diasRestantesTolerancia = Math.max(0, TOLERANCIA_ATRASO_DIAS - diasAtraso);
+
+  const bloqueioManual =
+    Boolean(unidade.bloqueado_por_atraso) ||
+    ["bloqueado", "suspenso", "inadimplente", "cancelado"].includes(statusExplicitado);
+
+  if (bloqueioManual || diasAtraso > TOLERANCIA_ATRASO_DIAS) {
+    return {
+      situacao: "bloqueado",
+      bloqueada: true,
+      emTolerancia: false,
+      carenciaMeses,
+      fimCarencia,
+      dataVencimento,
+      diasAtraso: Math.max(diasAtraso, TOLERANCIA_ATRASO_DIAS + 1),
+      diasRestantesTolerancia: 0,
+      mensagem:
+        diasAtraso > TOLERANCIA_ATRASO_DIAS
+          ? `Assinatura em atraso há ${diasAtraso} dia(s) (tolerância de ${TOLERANCIA_ATRASO_DIAS} dias expirada). Acesso bloqueado até regularização.`
+          : "Acesso bloqueado por pendência na assinatura. Regularize para retomar a operação."
+    };
+  }
+
+  if (diasAtraso >= 1 && diasAtraso <= TOLERANCIA_ATRASO_DIAS) {
+    return {
+      situacao: "tolerancia",
+      bloqueada: false,
+      emTolerancia: true,
+      carenciaMeses,
+      fimCarencia,
+      dataVencimento,
+      diasAtraso,
+      diasRestantesTolerancia,
+      mensagem: `Atenção: vencimento há ${diasAtraso} dia(s). Janela de tolerância de ${TOLERANCIA_ATRASO_DIAS} dias ativa (${diasRestantesTolerancia} dia(s) restante(s) antes do bloqueio automático).`
+    };
+  }
+
+  return {
+    situacao: "em_dia",
+    bloqueada: false,
+    emTolerancia: false,
+    carenciaMeses,
+    fimCarencia,
+    dataVencimento,
+    diasAtraso: 0,
+    diasRestantesTolerancia: TOLERANCIA_ATRASO_DIAS,
+    mensagem: fimCarencia
+      ? `Assinatura regular • Carência mínima: ${carenciaMeses} meses (até ${fimCarencia.toLocaleDateString("pt-BR")}).`
+      : `Assinatura regular • Carência mínima: ${carenciaMeses} meses.`
+  };
+}
+
+function exigirAssinaturaLiberada(msgCustomizada) {
+  const info = avaliarSituacaoAssinatura(estado.unidade);
+  if (!info.bloqueada || temAcessoAdm()) return true;
+  estado.avisoSistema =
+    msgCustomizada ||
+    info.mensagem ||
+    "Operação bloqueada por atraso na assinatura após o prazo de tolerância de 5 dias.";
+  render();
+  return false;
 }
 
 if ("serviceWorker" in navigator) {
@@ -275,7 +389,14 @@ async function carregarDados(dataAgenda = estado.dataFiltroAgenda) {
       return;
     }
 
-    estado.unidade = unidadeBanco;
+    estado.unidade = {
+      ...estado.unidade,
+      ...unidadeBanco,
+      carencia_meses: Number(unidadeBanco.carencia_meses ?? CARENCIA_PADRAO_MESES) || CARENCIA_PADRAO_MESES,
+      status_assinatura: unidadeBanco.status_assinatura || "ativo",
+      bloqueado_por_atraso: Boolean(unidadeBanco.bloqueado_por_atraso)
+    };
+
     if (!estado.unidade.logo_svg_data) {
       estado.unidade.logo_svg_data = gerarLogoDataUrl(
         estado.unidade.nome,
@@ -321,6 +442,23 @@ async function carregarDados(dataAgenda = estado.dataFiltroAgenda) {
 }
 
 function renderVisaoCliente() {
+  const assinatura = avaliarSituacaoAssinatura(estado.unidade);
+
+  if (assinatura.bloqueada) {
+    root.innerHTML = `
+      ${
+        estado.erroConexao
+          ? `<section class="card" style="border-color:#b91c1c;color:#b91c1c;"><strong>Aviso:</strong> ${escaparHtml(estado.erroConexao)}</section>`
+          : ""
+      }
+      <section class="card" style="border-color:#b91c1c;">
+        <h2 style="margin-top:0;color:#b91c1c;">Agendamento Temporariamente Indisponível</h2>
+        <p style="margin:0;color:var(--texto-suave);">${escaparHtml(assinatura.mensagem)}</p>
+      </section>
+    `;
+    return;
+  }
+
   const profissionalPreSelecionado =
     estado.profissionais.find((p) => p.codigo_link === codigoAtendenteLink) ||
     estado.profissionais[0] ||
@@ -507,6 +645,12 @@ function renderVisaoCliente() {
     e.preventDefault();
     if (estado.salvando) return;
 
+    const infoAssinatura = avaliarSituacaoAssinatura(estado.unidade);
+    if (infoAssinatura.bloqueada) {
+      document.getElementById("msg-cliente").textContent = infoAssinatura.mensagem;
+      return;
+    }
+
     const nomeCliente = document.getElementById("cli-nome").value.trim();
     if (!nomeCliente) {
       document.getElementById("msg-cliente").textContent = "Informe seu nome.";
@@ -618,7 +762,7 @@ function renderTelaAutenticacaoInterna() {
     <section class="card">
       <h2>Acesso ao Sistema — ${escaparHtml(estado.unidade.nome)}</h2>
       <p style="color:var(--texto-suave);margin:6px 0 14px;">
-        Selecione o perfil: funcionário (apenas login/PIN individual) ou titular da unidade.
+        Selecione o perfil: funcionário (apenas login/PIN individual), titular da unidade ou ADM Master.
       </p>
       <form id="form-acesso-interno" class="grid-2">
         <div>
@@ -626,6 +770,7 @@ function renderTelaAutenticacaoInterna() {
           <select id="login-perfil">
             <option value="funcionario">Funcionário (Login / PIN individual)</option>
             <option value="titular">Titular da Unidade</option>
+            <option value="adm">ADM Master</option>
           </select>
         </div>
         <div id="campo-funcionario-select">
@@ -671,11 +816,16 @@ function renderTelaAutenticacaoInterna() {
       labelCred.textContent = "PIN / Código individual do funcionário";
       inputCred.type = "password";
       inputCred.placeholder = "Ex.: 1234";
-    } else {
+    } else if (perfil === "titular") {
       campoFunc.classList.add("oculto");
       labelCred.textContent = "E-mail do titular da unidade";
       inputCred.type = "text";
       inputCred.placeholder = "Ex.: titular@unidade.com";
+    } else {
+      campoFunc.classList.add("oculto");
+      labelCred.textContent = "E-mail do ADM Master";
+      inputCred.type = "email";
+      inputCred.placeholder = "Ex.: admin@plataforma.com";
     }
   };
 
@@ -687,6 +837,22 @@ function renderTelaAutenticacaoInterna() {
     const perfil = selectPerfil.value;
     const credencial = inputCred.value.trim();
     estado.erroLogin = "";
+
+    if (perfil === "adm") {
+      const emailValidado = await validarAdmMasterSupabase(credencial);
+      if (emailValidado) {
+        estado.nivelAcesso = "adm";
+        estado.usuarioAutenticado = emailValidado;
+        estado.funcionarioLogado = null;
+        estado.abaInterna = "agenda";
+        await prepararQrCodesVisiveis();
+        render();
+        return;
+      }
+      estado.erroLogin = "Acesso ADM Master não autorizado para este e-mail.";
+      render();
+      return;
+    }
 
     if (perfil === "titular") {
       const emailDigitado = credencial.toLowerCase();
@@ -1128,12 +1294,43 @@ function renderAbaEstiloUnico() {
 function renderAbaPlanosAdm() {
   if (!temAcessoAdm()) return renderAbaAgenda();
   const planosLista = Object.values(PLANOS_HORACERTA);
+  const assinatura = avaliarSituacaoAssinatura(estado.unidade);
+  const vencIso = assinatura.dataVencimento ? obterDataLocalIso(assinatura.dataVencimento) : "";
+
   return `
     <section class="card">
-      <h3>Planos HoraCerta Gestão — Apresentação ao Responsável (ADM Master)</h3>
+      <h3>Planos, Carência (6 Meses) e Controle de Vencimento / Tolerância (5 Dias)</h3>
       <p style="color:var(--texto-suave);font-size:14px;margin-bottom:14px;">
-        Unidade atual: <strong>${escaparHtml(estado.unidade.nome)}</strong> (${escaparHtml(estado.unidade.slug)}) • Plano ativo: <strong>${escaparHtml(PLANOS_HORACERTA[estado.unidade.plano_faixa]?.label || "1 a 2 pessoas")}</strong> • Carência: <strong>${Number(estado.unidade.carencia_meses ?? 6)} meses</strong>.
+        Unidade atual: <strong>${escaparHtml(estado.unidade.nome)}</strong> (${escaparHtml(estado.unidade.slug)}) • Plano ativo: <strong>${escaparHtml(PLANOS_HORACERTA[estado.unidade.plano_faixa]?.label || "1 a 2 pessoas")}</strong> • Carência: <strong>${Number(estado.unidade.carencia_meses ?? CARENCIA_PADRAO_MESES)} meses</strong> • Tolerância: <strong>${TOLERANCIA_ATRASO_DIAS} dias</strong>.
       </p>
+
+      <form id="form-assinatura-adm" class="grid-2" style="margin-bottom:18px;padding:12px;border:1px solid var(--borda-suave);border-radius:10px;background:#f8fafc;">
+        <div>
+          <label for="adm-carencia-meses">Carência mínima (meses)</label>
+          <input type="number" id="adm-carencia-meses" min="0" max="36" value="${escaparHtml(String(estado.unidade.carencia_meses ?? CARENCIA_PADRAO_MESES))}" />
+        </div>
+        <div>
+          <label for="adm-data-vencimento">Data de vencimento do ciclo</label>
+          <input type="date" id="adm-data-vencimento" value="${escaparHtml(vencIso)}" />
+        </div>
+        <div>
+          <label for="adm-status-assinatura">Status da assinatura</label>
+          <select id="adm-status-assinatura">
+            <option value="ativo" ${String(estado.unidade.status_assinatura || "ativo") === "ativo" ? "selected" : ""}>Ativo</option>
+            <option value="bloqueado" ${String(estado.unidade.status_assinatura || "") === "bloqueado" ? "selected" : ""}>Bloqueado / Suspenso</option>
+          </select>
+        </div>
+        <div style="display:flex;align-items:flex-end;">
+          <label style="display:flex;align-items:center;gap:8px;margin-bottom:8px;">
+            <input type="checkbox" id="adm-bloqueio-manual" ${estado.unidade.bloqueado_por_atraso ? "checked" : ""} style="width:auto;" />
+            <span>Forçar bloqueio por atraso</span>
+          </label>
+        </div>
+        <div style="grid-column:1 / -1;">
+          <button type="submit" class="btn">Salvar regras de assinatura e vencimento</button>
+        </div>
+      </form>
+
       <div class="grid-3">
         ${planosLista
           .map(
@@ -1143,7 +1340,7 @@ function renderAbaPlanosAdm() {
               <div style="font-size:12px;color:var(--cor-primaria);font-weight:700;">${escaparHtml(plano.destaque)}</div>
               <h4 style="margin:4px 0;">${escaparHtml(plano.label)}</h4>
               <div style="font-size:22px;font-weight:700;color:#15803d;">${formatarMoeda(plano.valorMensal)}<span style="font-size:13px;color:var(--texto-suave);font-weight:400;">/mês</span></div>
-              <div style="font-size:13px;color:var(--texto-suave);margin:6px 0;">Carência inicial: <strong>${Number(plano.carenciaMeses)} meses</strong> • Limite: <strong>${plano.maxProfissionais >= 999 ? "Ilimitado (5+)" : `${plano.maxProfissionais} prof.`}</strong></div>
+              <div style="font-size:13px;color:var(--texto-suave);margin:6px 0;">Carência inicial: <strong>${Number(plano.carenciaMeses ?? CARENCIA_PADRAO_MESES)} meses</strong> • Limite: <strong>${plano.maxProfissionais >= 999 ? "Ilimitado (5+)" : `${plano.maxProfissionais} prof.`}</strong></div>
               <ul style="margin:8px 0 0;padding-left:18px;font-size:13px;color:var(--texto-principal);">
                 ${plano.itens.map((item) => `<li style="margin-bottom:4px;">${escaparHtml(item)}</li>`).join("")}
               </ul>
@@ -1221,6 +1418,8 @@ function renderVisaoInterna() {
 
   const podeAdm = temAcessoAdm();
   const planoAtual = obterPlanoAtivo();
+  const assinatura = avaliarSituacaoAssinatura(estado.unidade);
+
   const contagemPorProf = estado.profissionais.map((prof) => {
     const total = estado.agendamentos.filter(
       (a) => String(a.profissional_id) === String(prof.id) && a.status_interno !== "cancelado"
@@ -1240,6 +1439,12 @@ function renderVisaoInterna() {
   else if (estado.abaInterna === "insumos") conteudoAba = renderAbaInsumos();
   else conteudoAba = renderAbaAgenda();
 
+  const corBannerAssinatura = assinatura.bloqueada
+    ? { borda: "#b91c1c", texto: "#b91c1c", fundo: "#fef2f2" }
+    : assinatura.emTolerancia
+    ? { borda: "#d97706", texto: "#92400e", fundo: "#fffbeb" }
+    : { borda: "#15803d", texto: "#166534", fundo: "#f0fdf4" };
+
   root.innerHTML = `
     ${
       estado.erroConexao
@@ -1251,12 +1456,15 @@ function renderVisaoInterna() {
         ? `<section class="card" style="border-color:#15803d;color:#15803d;">${escaparHtml(estado.avisoSistema)}</section>`
         : ""
     }
+    <section class="card" style="border-color:${corBannerAssinatura.borda};background:${corBannerAssinatura.fundo};color:${corBannerAssinatura.texto};">
+      <strong>Assinatura e Carência:</strong> ${escaparHtml(assinatura.mensagem)}
+    </section>
     <section class="card">
       <div style="display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;">
         <div>
           <h2 style="margin:0;">Painel Interno — ${escaparHtml(estado.unidade.nome)}</h2>
           <p style="color:var(--texto-suave);margin:4px 0 0;font-size:14px;">
-            Perfil: <strong>${escaparHtml(estado.nivelAcesso.toUpperCase())}</strong> (${escaparHtml(estado.usuarioAutenticado)}) • Plano: <strong>${escaparHtml(planoAtual.label)}</strong> (${formatarMoeda(planoAtual.valorMensal)}/mês) • Carência: <strong>${Number(estado.unidade.carencia_meses ?? 6)} meses</strong>
+            Perfil: <strong>${escaparHtml(estado.nivelAcesso.toUpperCase())}</strong> (${escaparHtml(estado.usuarioAutenticado)}) • Plano: <strong>${escaparHtml(planoAtual.label)}</strong> (${formatarMoeda(planoAtual.valorMensal)}/mês) • Carência: <strong>${Number(estado.unidade.carencia_meses ?? CARENCIA_PADRAO_MESES)} meses</strong>
           </p>
         </div>
         <button type="button" id="btn-sair-painel" class="btn btn-secundario">Sair do painel</button>
@@ -1380,6 +1588,7 @@ function renderVisaoInterna() {
 
   document.querySelectorAll(".btn-status-ag").forEach((btn) => {
     btn.addEventListener("click", async () => {
+      if (!exigirAssinaturaLiberada()) return;
       const id = btn.dataset.id;
       const novoStatus = btn.dataset.status;
       try {
@@ -1400,6 +1609,8 @@ function renderVisaoInterna() {
   if (formProf) {
     formProf.addEventListener("submit", async (e) => {
       e.preventDefault();
+      if (!exigirAssinaturaLiberada()) return;
+
       const planoAtual = obterPlanoAtivo();
       const ativosCount = estado.todosProfissionais.filter((p) => p.ativo !== false).length;
       if (ativosCount >= planoAtual.maxProfissionais) {
@@ -1443,6 +1654,7 @@ function renderVisaoInterna() {
 
   document.querySelectorAll(".btn-salvar-pin").forEach((btn) => {
     btn.addEventListener("click", () => {
+      if (!exigirAssinaturaLiberada()) return;
       const id = btn.dataset.id;
       const inputPin = document.querySelector(`.input-novo-pin[data-id="${id}"]`);
       const novoPin = (inputPin?.value || "").trim();
@@ -1459,6 +1671,7 @@ function renderVisaoInterna() {
 
   document.querySelectorAll(".btn-toggle-prof").forEach((btn) => {
     btn.addEventListener("click", async () => {
+      if (!exigirAssinaturaLiberada()) return;
       const id = btn.dataset.id;
       const ativoAtual = btn.dataset.ativo === "true";
       if (!ativoAtual) {
@@ -1503,6 +1716,8 @@ function renderVisaoInterna() {
   const btnFecharCaixa = document.getElementById("btn-fechar-caixa");
   if (btnFecharCaixa) {
     btnFecharCaixa.addEventListener("click", async () => {
+      if (!exigirAssinaturaLiberada()) return;
+
       const ativosDia = estado.agendamentos.filter((a) => a.status_interno !== "cancelado");
       const totalDiaPrevisto = ativosDia.reduce((acc, a) => acc + Number(a.valor_total || 0), 0);
       const totalDiaConcluido = estado.agendamentos
@@ -1545,6 +1760,8 @@ function renderVisaoInterna() {
 
     formEstilo.addEventListener("submit", async (e) => {
       e.preventDefault();
+      if (!exigirAssinaturaLiberada()) return;
+
       const nome = document.getElementById("estilo-nome").value.trim();
       const emailTitular = document.getElementById("estilo-email").value.trim();
       const corPrimaria = document.getElementById("estilo-cor-primaria").value;
@@ -1560,7 +1777,10 @@ function renderVisaoInterna() {
           logo_svg_data: logoSvg,
           cor_travada: true
         });
-        estado.unidade = atualizada;
+        estado.unidade = {
+          ...estado.unidade,
+          ...atualizada
+        };
         estado.qrCache = {};
         aplicarTemaUnidade(estado.unidade);
         await prepararQrCodesVisiveis();
@@ -1579,10 +1799,50 @@ function renderVisaoInterna() {
         const atualizada = await atualizarEstilizacaoUnidade(estado.unidade.id, {
           cor_travada: false
         });
-        estado.unidade = atualizada;
+        estado.unidade = {
+          ...estado.unidade,
+          ...atualizada
+        };
         estado.avisoSistema = "Estilo destravado pelo ADM Master para nova personalização.";
       } catch (err) {
         estado.avisoSistema = `Erro ao destravar estilo: ${err.message}`;
+      }
+      render();
+    });
+  }
+
+  const formAssinaturaAdm = document.getElementById("form-assinatura-adm");
+  if (formAssinaturaAdm) {
+    formAssinaturaAdm.addEventListener("submit", async (e) => {
+      e.preventDefault();
+      if (!temAcessoAdm()) return;
+
+      const carenciaMeses = Math.max(
+        0,
+        parseInt(document.getElementById("adm-carencia-meses")?.value || String(CARENCIA_PADRAO_MESES), 10)
+      );
+      const dataVencimento = (document.getElementById("adm-data-vencimento")?.value || "").trim() || null;
+      const statusAssinatura = document.getElementById("adm-status-assinatura")?.value || "ativo";
+      const bloqueadoPorAtraso = Boolean(document.getElementById("adm-bloqueio-manual")?.checked);
+
+      try {
+        const atualizada = await atualizarEstilizacaoUnidade(estado.unidade.id, {
+          carencia_meses: carenciaMeses,
+          data_vencimento: dataVencimento,
+          status_assinatura: statusAssinatura,
+          bloqueado_por_atraso: bloqueadoPorAtraso
+        });
+        estado.unidade = {
+          ...estado.unidade,
+          ...(atualizada || {}),
+          carencia_meses: carenciaMeses,
+          data_vencimento: dataVencimento,
+          status_assinatura: statusAssinatura,
+          bloqueado_por_atraso: bloqueadoPorAtraso
+        };
+        estado.avisoSistema = `Regras de assinatura atualizadas (Carência: ${carenciaMeses} meses • Tolerância: ${TOLERANCIA_ATRASO_DIAS} dias).`;
+      } catch (err) {
+        estado.avisoSistema = `Erro ao salvar regras de assinatura: ${err.message}`;
       }
       render();
     });
@@ -1594,14 +1854,22 @@ function renderVisaoInterna() {
       const codigoPlano = btn.dataset.plano;
       const planoObj = PLANOS_HORACERTA[codigoPlano];
       if (!planoObj) return;
+      const carenciaAplicada = Number(planoObj.carenciaMeses ?? CARENCIA_PADRAO_MESES) || CARENCIA_PADRAO_MESES;
+
       try {
         const atualizada = await atualizarEstilizacaoUnidade(estado.unidade.id, {
           plano_faixa: planoObj.codigo,
           valor_mensal: planoObj.valorMensal,
-          carencia_meses: planoObj.carenciaMeses
+          carencia_meses: carenciaAplicada
         });
-        estado.unidade = atualizada;
-        estado.avisoSistema = `Plano "${planoObj.label}" (${formatarMoeda(planoObj.valorMensal)}/mês) aplicado à unidade.`;
+        estado.unidade = {
+          ...estado.unidade,
+          ...(atualizada || {}),
+          plano_faixa: planoObj.codigo,
+          valor_mensal: planoObj.valorMensal,
+          carencia_meses: carenciaAplicada
+        };
+        estado.avisoSistema = `Plano "${planoObj.label}" (${formatarMoeda(planoObj.valorMensal)}/mês • Carência: ${carenciaAplicada} meses) aplicado à unidade.`;
       } catch (err) {
         estado.avisoSistema = `Erro ao atualizar plano: ${err.message}`;
       }
@@ -1611,6 +1879,7 @@ function renderVisaoInterna() {
 
   document.querySelectorAll(".btn-baixar-insumo").forEach((btn) => {
     btn.addEventListener("click", async () => {
+      if (!exigirAssinaturaLiberada()) return;
       const id = btn.dataset.id;
       const atual = Number(btn.dataset.qtd);
       if (atual <= 0) return;
