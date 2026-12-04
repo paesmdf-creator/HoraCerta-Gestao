@@ -1205,9 +1205,9 @@ function renderAbaInsumos() {
         .map(
           (ins) => `
           <div style="display:flex;align-items:center;justify-content:space-between;padding:8px 0;border-bottom:1px solid var(--borda-suave);">
-            <span><strong>${ins.nome}</strong> — Restam: <strong>${ins.quantidade_atual}</strong> ${ins.unidade_medida}</span>
-            <button type="button" class="btn btn-secundario btn-baixar-insumo" data-id="${ins.id}" data-qtd="${ins.quantidade_atual}" ${
-              Number(ins.quantidade_atual) <= 0 ? "disabled" : ""
+            <span><strong>${ins.nome}</strong> — Restam: <strong>${ins.saldo ?? 0}</strong> ${ins.unidade || ""}</span>
+            <button type="button" class="btn btn-secundario btn-baixar-insumo" data-id="${ins.id}" data-qtd="${ins.saldo ?? 0}" ${
+              Number(ins.saldo ?? 0) <= 0 ? "disabled" : ""
             }>Vender / Baixar 1</button>
           </div>
         `
