@@ -1,6 +1,14 @@
 import { supabase } from "../config/supabase.js";
 import { obterLimitesDiaIso, obterLimitesMesIso } from "../utils/agenda.js";
 
+const CARENCIA_PADRAO_MESES = 6;
+const CAMPOS_ASSINATURA_OPCIONAIS = [
+  "data_vencimento",
+  "status_assinatura",
+  "bloqueado_por_atraso",
+  "data_inicio_ciclo"
+];
+
 function exigirUnidadeValida(unidadeId) {
   if (!supabase) throw new Error("Supabase não configurado.");
   if (!unidadeId || String(unidadeId).trim() === "" || unidadeId === "demo") {
@@ -13,6 +21,25 @@ function numeroSeguro(valor, padrao = 0) {
   return Number.isFinite(n) ? n : padrao;
 }
 
+function normalizarUnidadeAssinatura(unidade) {
+  if (!unidade) return null;
+  const carenciaNum = Number(unidade.carencia_meses);
+  return {
+    ...unidade,
+    carencia_meses: Number.isFinite(carenciaNum) && carenciaNum >= 0 ? carenciaNum : CARENCIA_PADRAO_MESES,
+    status_assinatura: unidade.status_assinatura || "ativo",
+    bloqueado_por_atraso: Boolean(unidade.bloqueado_por_atraso)
+  };
+}
+
+function removerCamposAssinaturaOpcionais(payload = {}) {
+  const copia = { ...payload };
+  for (const campo of CAMPOS_ASSINATURA_OPCIONAIS) {
+    delete copia[campo];
+  }
+  return copia;
+}
+
 export async function buscarUnidadePorSlug(slug) {
   if (!supabase || !slug) return null;
   const { data, error } = await supabase
@@ -22,20 +49,48 @@ export async function buscarUnidadePorSlug(slug) {
     .eq("ativo", true)
     .single();
   if (error) throw error;
-  return data;
+  return normalizarUnidadeAssinatura(data);
 }
 
 export async function atualizarEstilizacaoUnidade(unidadeId, dados) {
   exigirUnidadeValida(unidadeId);
-  const { data, error } = await supabase
+  const payload = { ...dados };
+
+  if ("carencia_meses" in payload) {
+    const c = Number(payload.carencia_meses);
+    payload.carencia_meses = Number.isFinite(c) && c >= 0 ? c : CARENCIA_PADRAO_MESES;
+  }
+
+  let { data, error } = await supabase
     .from("unidades")
-    .update(dados)
+    .update(payload)
     .eq("id", unidadeId)
-    .eq("ativo", true)
     .select("*")
     .single();
+
+  if (error && CAMPOS_ASSINATURA_OPCIONAIS.some((c) => c in payload)) {
+    const payloadSemOpcionais = removerCamposAssinaturaOpcionais(payload);
+    const retry = await supabase
+      .from("unidades")
+      .update(payloadSemOpcionais)
+      .eq("id", unidadeId)
+      .select("*")
+      .single();
+
+    if (!retry.error) {
+      return normalizarUnidadeAssinatura({
+        ...retry.data,
+        ...payload
+      });
+    }
+    throw retry.error;
+  }
+
   if (error) throw error;
-  return data;
+  return normalizarUnidadeAssinatura({
+    ...data,
+    ...payload
+  });
 }
 
 export async function listarServicosAtivos(unidadeId) {
