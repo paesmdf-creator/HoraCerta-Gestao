@@ -1,13 +1,5 @@
-import { supabase } from "../config/supabase.js";
+import { supabase, normalizarCodigoPlano, PLANOS_HORACERTA } from "../config/supabase.js";
 import { obterLimitesDiaIso, obterLimitesMesIso } from "../utils/agenda.js";
-
-const CARENCIA_PADRAO_MESES = 6;
-const CAMPOS_ASSINATURA_OPCIONAIS = [
-  "data_vencimento",
-  "status_assinatura",
-  "bloqueado_por_atraso",
-  "data_inicio_ciclo"
-];
 
 function exigirUnidadeValida(unidadeId) {
   if (!supabase) throw new Error("Supabase não configurado.");
@@ -21,76 +13,74 @@ function numeroSeguro(valor, padrao = 0) {
   return Number.isFinite(n) ? n : padrao;
 }
 
-function normalizarUnidadeAssinatura(unidade) {
-  if (!unidade) return null;
-  const carenciaNum = Number(unidade.carencia_meses);
-  return {
-    ...unidade,
-    carencia_meses: Number.isFinite(carenciaNum) && carenciaNum >= 0 ? carenciaNum : CARENCIA_PADRAO_MESES,
-    status_assinatura: unidade.status_assinatura || "ativo",
-    bloqueado_por_atraso: Boolean(unidade.bloqueado_por_atraso)
-  };
+function limparTexto(valor, maxLen = 160) {
+  return String(valor ?? "").trim().slice(0, maxLen);
 }
 
-function removerCamposAssinaturaOpcionais(payload = {}) {
-  const copia = { ...payload };
-  for (const campo of CAMPOS_ASSINATURA_OPCIONAIS) {
-    delete copia[campo];
-  }
-  return copia;
+function normalizarUnidade(unidade) {
+  if (!unidade) return null;
+  const planoCodigo = normalizarCodigoPlano(unidade.plano_faixa);
+  const planoObj = PLANOS_HORACERTA[planoCodigo];
+  const ativoFlag = unidade.ativo !== false;
+  const statusLimpo =
+    ativoFlag && String(unidade.status_assinatura || "ativo").toLowerCase() === "ativo"
+      ? "ativo"
+      : "bloqueado";
+
+  return {
+    ...unidade,
+    plano_faixa: planoCodigo,
+    max_pessoas: Number(unidade.max_pessoas) || planoObj.maxPessoas,
+    valor_mensal: Number(unidade.valor_mensal) || planoObj.valorMensal,
+    ativo: ativoFlag,
+    status_assinatura: statusLimpo
+  };
 }
 
 export async function buscarUnidadePorSlug(slug) {
   if (!supabase || !slug) return null;
+  const slugLimpo = limparTexto(slug, 80).toLowerCase();
   const { data, error } = await supabase
     .from("unidades")
     .select("*")
-    .eq("slug", String(slug).trim())
+    .eq("slug", slugLimpo)
     .eq("ativo", true)
     .single();
   if (error) throw error;
-  return normalizarUnidadeAssinatura(data);
+  return normalizarUnidade(data);
 }
 
 export async function atualizarEstilizacaoUnidade(unidadeId, dados) {
   exigirUnidadeValida(unidadeId);
-  const payload = { ...dados };
+  const payload = {};
 
-  if ("carencia_meses" in payload) {
-    const c = Number(payload.carencia_meses);
-    payload.carencia_meses = Number.isFinite(c) && c >= 0 ? c : CARENCIA_PADRAO_MESES;
+  if ("nome" in dados) payload.nome = limparTexto(dados.nome, 100);
+  if ("email_titular" in dados) {
+    payload.email_titular = dados.email_titular ? limparTexto(dados.email_titular, 120) : null;
+  }
+  if ("cor_primaria" in dados) payload.cor_primaria = limparTexto(dados.cor_primaria, 20);
+  if ("cor_destaque" in dados) payload.cor_destaque = limparTexto(dados.cor_destaque, 20);
+  if ("cor_travada" in dados) payload.cor_travada = Boolean(dados.cor_travada);
+  if ("logo_svg_data" in dados) payload.logo_svg_data = dados.logo_svg_data || null;
+  if ("status_assinatura" in dados) {
+    payload.status_assinatura = dados.status_assinatura === "ativo" ? "ativo" : "bloqueado";
+  }
+  if ("plano_faixa" in dados) {
+    const planoCodigo = normalizarCodigoPlano(dados.plano_faixa);
+    const planoObj = PLANOS_HORACERTA[planoCodigo];
+    payload.plano_faixa = planoCodigo;
+    payload.max_pessoas = planoObj.maxPessoas;
+    payload.valor_mensal = planoObj.valorMensal;
   }
 
-  let { data, error } = await supabase
+  const { data, error } = await supabase
     .from("unidades")
     .update(payload)
     .eq("id", unidadeId)
     .select("*")
     .single();
-
-  if (error && CAMPOS_ASSINATURA_OPCIONAIS.some((c) => c in payload)) {
-    const payloadSemOpcionais = removerCamposAssinaturaOpcionais(payload);
-    const retry = await supabase
-      .from("unidades")
-      .update(payloadSemOpcionais)
-      .eq("id", unidadeId)
-      .select("*")
-      .single();
-
-    if (!retry.error) {
-      return normalizarUnidadeAssinatura({
-        ...retry.data,
-        ...payload
-      });
-    }
-    throw retry.error;
-  }
-
   if (error) throw error;
-  return normalizarUnidadeAssinatura({
-    ...data,
-    ...payload
-  });
+  return normalizarUnidade({ ...data, ...payload });
 }
 
 export async function listarServicosAtivos(unidadeId) {
@@ -123,10 +113,27 @@ export async function listarProfissionaisUnidade(unidadeId, apenasAtivos = true)
 
 export async function inserirProfissionalUnidade(unidadeId, dadosProfissional) {
   exigirUnidadeValida(unidadeId);
+  const categoriaLimpa = ["profissional", "caixa"].includes(
+    String(dadosProfissional.categoria || "").toLowerCase()
+  )
+    ? String(dadosProfissional.categoria).toLowerCase()
+    : "profissional";
+
   const { data, error } = await supabase
     .from("profissionais")
     .insert({
-      ...dadosProfissional,
+      nome: limparTexto(dadosProfissional.nome, 100),
+      categoria: categoriaLimpa,
+      especialidade: dadosProfissional.especialidade
+        ? limparTexto(dadosProfissional.especialidade, 80)
+        : null,
+      codigo_link: dadosProfissional.codigo_link
+        ? limparTexto(dadosProfissional.codigo_link, 60)
+        : null,
+      senha_acesso: dadosProfissional.senha_acesso
+        ? limparTexto(dadosProfissional.senha_acesso, 40)
+        : null,
+      ativo: dadosProfissional.ativo !== false,
       unidade_id: unidadeId
     })
     .select("*")
@@ -195,28 +202,52 @@ export async function atualizarStatusAgendamentoUnidade(unidadeId, agendamentoId
 
 export async function criarSolicitacaoCliente(unidadeId, payload) {
   exigirUnidadeValida(unidadeId);
-  const { data, error } = await supabase
-    .from("agendamentos")
-    .insert({
-      ...payload,
-      unidade_id: unidadeId,
-      status_interno: "solicitado"
-    })
-    .select("id, data_hora_inicio, duracao_total_minutos, valor_total, servicos_resumo")
-    .single();
+  const idEvento =
+    payload.id_evento ||
+    (typeof crypto !== "undefined" && crypto.randomUUID
+      ? `hc-ag-${crypto.randomUUID()}`
+      : `hc-ag-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`);
+
+  const servicosIds = Array.isArray(payload.servicos_ids) ? payload.servicos_ids : [];
+
+  const { data, error } = await supabase.rpc("hc_criar_solicitacao_cliente", {
+    p_unidade_id: unidadeId,
+    p_profissional_id: payload.profissional_id || null,
+    p_cliente_nome: limparTexto(payload.cliente_nome, 120),
+    p_cliente_contato: payload.cliente_contato
+      ? limparTexto(payload.cliente_contato, 60)
+      : null,
+    p_servicos_ids: servicosIds,
+    p_data_hora_inicio: payload.data_hora_inicio,
+    p_origem: limparTexto(payload.origem || "link_cliente", 40),
+    p_id_evento: idEvento
+  });
+
   if (error) throw error;
-  return data;
+  const linha = Array.isArray(data) ? data[0] : data;
+  return {
+    ...(linha || {}),
+    id_evento: idEvento
+  };
 }
 
 export async function registrarFechamentoCaixaUnidade(unidadeId, registro) {
   if (!supabase || !unidadeId || unidadeId === "demo") return null;
   try {
+    const idEvento =
+      registro.id_evento ||
+      `hc-cx-${unidadeId}-${registro.data_referencia}-${Date.now()}`;
+
     const { data, error } = await supabase
       .from("fechamentos_caixa")
-      .insert({
-        unidade_id: unidadeId,
-        ...registro
-      })
+      .upsert(
+        {
+          unidade_id: unidadeId,
+          ...registro,
+          id_evento: idEvento
+        },
+        { onConflict: "id_evento", ignoreDuplicates: true }
+      )
       .select("*")
       .single();
     if (error) return null;
