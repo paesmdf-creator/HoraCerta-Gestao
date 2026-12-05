@@ -681,6 +681,57 @@ async function validarAdmMasterSupabase(credencial) {
   return null;
 }
 
+async function autenticarTitularUnidade(emailDigitado, senhaDigitada) {
+  const emailLimpo = String(emailDigitado || "").trim().toLowerCase();
+  const senhaLimpa = String(senhaDigitada || "").trim();
+  const emailTitularUnidade = String(estado.unidade.email_titular || "").trim().toLowerCase();
+
+  if (!emailLimpo || !emailLimpo.includes("@")) {
+    return { ok: false, erro: "Informe um e-mail válido do titular da unidade." };
+  }
+
+  if (emailTitularUnidade && emailLimpo !== emailTitularUnidade) {
+    return {
+      ok: false,
+      erro: "E-mail não corresponde ao titular cadastrado para esta unidade."
+    };
+  }
+
+  if (supabase && senhaLimpa) {
+    const { data, error } = await supabase.auth.signInWithPassword({
+      email: emailLimpo,
+      password: senhaLimpa
+    });
+
+    if (!error && data?.user) {
+      const emailAuth = String(data.user.email || emailLimpo).toLowerCase();
+      if (emailTitularUnidade && emailAuth !== emailTitularUnidade) {
+        return {
+          ok: false,
+          erro: "Esta conta autenticada não pertence ao titular desta unidade."
+        };
+      }
+      return { ok: true, usuario: data.user.email || emailLimpo };
+    }
+
+    if (error && !estado.unidade.e_divulgacao) {
+      return {
+        ok: false,
+        erro: "E-mail ou senha do titular inválidos no Supabase Auth."
+      };
+    }
+  }
+
+  if (estado.unidade.e_divulgacao && !senhaLimpa) {
+    return { ok: true, usuario: emailLimpo };
+  }
+
+  return {
+    ok: false,
+    erro: "Informe a senha da conta do titular para autenticar no Supabase Auth."
+  };
+}
+
 function renderTelaAutenticacaoInterna() {
   const listaProf = estado.todosProfissionais.length
     ? estado.todosProfissionais
@@ -718,12 +769,16 @@ function renderTelaAutenticacaoInterna() {
             }
           </select>
         </div>
+        <div id="campo-titular-email" class="oculto">
+          <label for="login-titular-email">E-mail do titular da unidade</label>
+          <input type="email" id="login-titular-email" placeholder="titular@unidade.com" />
+        </div>
         <div>
           <label id="label-credencial" for="login-credencial">Senha individual do funcionário</label>
           <input type="password" id="login-credencial" required placeholder="Digite a senha individual" />
         </div>
         <div style="grid-column:1 / -1;display:flex;align-items:center;gap:10px;flex-wrap:wrap;">
-          <button type="submit" class="btn">Entrar</button>
+          <button type="submit" id="btn-entrar-painel" class="btn">Entrar</button>
         </div>
         ${
           estado.erroLogin
@@ -736,6 +791,8 @@ function renderTelaAutenticacaoInterna() {
 
   const selectPerfil = document.getElementById("login-perfil");
   const campoFunc = document.getElementById("campo-funcionario-select");
+  const campoTitularEmail = document.getElementById("campo-titular-email");
+  const inputTitularEmail = document.getElementById("login-titular-email");
   const labelCred = document.getElementById("label-credencial");
   const inputCred = document.getElementById("login-credencial");
 
@@ -743,18 +800,29 @@ function renderTelaAutenticacaoInterna() {
     const perfil = selectPerfil.value;
     if (perfil === "funcionario") {
       campoFunc.classList.remove("oculto");
+      campoTitularEmail.classList.add("oculto");
+      inputTitularEmail.required = false;
       labelCred.textContent = "Senha individual do funcionário";
       inputCred.type = "password";
+      inputCred.required = true;
       inputCred.placeholder = "Digite a senha individual";
     } else if (perfil === "titular") {
       campoFunc.classList.add("oculto");
-      labelCred.textContent = "E-mail do titular da unidade";
-      inputCred.type = "email";
-      inputCred.placeholder = "titular@unidade.com";
+      campoTitularEmail.classList.remove("oculto");
+      inputTitularEmail.required = true;
+      labelCred.textContent = estado.unidade.e_divulgacao
+        ? "Senha do titular (opcional apenas na conta de divulgação)"
+        : "Senha do titular da unidade";
+      inputCred.type = "password";
+      inputCred.required = !estado.unidade.e_divulgacao;
+      inputCred.placeholder = "Digite a senha da conta";
     } else {
       campoFunc.classList.add("oculto");
+      campoTitularEmail.classList.add("oculto");
+      inputTitularEmail.required = false;
       labelCred.textContent = "E-mail administrativo";
       inputCred.type = "email";
+      inputCred.required = true;
       inputCred.placeholder = "admin@dominio.com";
     }
   };
@@ -786,23 +854,19 @@ function renderTelaAutenticacaoInterna() {
     }
 
     if (perfil === "titular") {
-      const emailDigitado = credencial.toLowerCase();
-      const emailTitular = (estado.unidade.email_titular || "").trim().toLowerCase();
-      const valido = emailTitular
-        ? emailDigitado === emailTitular
-        : emailDigitado.includes("@");
-
-      if (valido) {
+      const emailTitularInput = inputTitularEmail.value.trim();
+      const resultadoTitular = await autenticarTitularUnidade(emailTitularInput, credencial);
+      if (resultadoTitular.ok) {
         estado.nivelAcesso = "titular";
         estado.categoriaFuncionario = "";
-        estado.usuarioAutenticado = credencial;
+        estado.usuarioAutenticado = resultadoTitular.usuario;
         estado.funcionarioLogado = null;
         estado.abaInterna = "agenda";
         await prepararQrCodesVisiveis();
         render();
         return;
       }
-      estado.erroLogin = "E-mail não corresponde ao titular cadastrado para esta unidade.";
+      estado.erroLogin = resultadoTitular.erro;
       render();
       return;
     }
@@ -1456,7 +1520,10 @@ function renderVisaoInterna() {
     ${conteudoAba}
   `;
 
-  document.getElementById("btn-sair-painel").addEventListener("click", () => {
+  document.getElementById("btn-sair-painel").addEventListener("click", async () => {
+    if (supabase && estado.nivelAcesso === "titular") {
+      await supabase.auth.signOut().catch(() => {});
+    }
     estado.nivelAcesso = "visitante";
     estado.categoriaFuncionario = "";
     estado.usuarioAutenticado = "";
