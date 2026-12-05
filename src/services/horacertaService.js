@@ -1,5 +1,5 @@
 import { supabase, normalizarCodigoPlano, PLANOS_HORACERTA } from "../config/supabase.js";
-import { obterLimitesDiaIso, obterLimitesMesIso } from "../utils/agenda.js";
+import { obterDataLocalIso, obterLimitesDiaIso, obterLimitesMesIso } from "../utils/agenda.js";
 
 function exigirUnidadeValida(unidadeId) {
   if (!supabase) throw new Error("Supabase não configurado.");
@@ -17,21 +17,38 @@ function limparTexto(valor, maxLen = 160) {
   return String(valor ?? "").trim().slice(0, maxLen);
 }
 
+export function calcularDiasRestantes(dataVencimentoIso) {
+  if (!dataVencimentoIso) return null;
+  const hojeStr = obterDataLocalIso(new Date());
+  const vencStr = String(dataVencimentoIso).slice(0, 10);
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(vencStr)) return null;
+
+  const [a1, m1, d1] = hojeStr.split("-").map(Number);
+  const [a2, m2, d2] = vencStr.split("-").map(Number);
+  const utcHoje = Date.UTC(a1, m1 - 1, d1);
+  const utcVenc = Date.UTC(a2, m2 - 1, d2);
+  return Math.round((utcVenc - utcHoje) / 86400000);
+}
+
 function normalizarUnidade(unidade) {
   if (!unidade) return null;
   const planoCodigo = normalizarCodigoPlano(unidade.plano_faixa);
   const planoObj = PLANOS_HORACERTA[planoCodigo];
   const ativoFlag = unidade.ativo !== false;
+  const diasRestantes = calcularDiasRestantes(unidade.data_vencimento);
+  const vencido = typeof diasRestantes === "number" && diasRestantes < 0;
+  const statusBase = String(unidade.status_assinatura || "ativo").toLowerCase();
   const statusLimpo =
-    ativoFlag && String(unidade.status_assinatura || "ativo").toLowerCase() === "ativo"
-      ? "ativo"
-      : "bloqueado";
+    ativoFlag && !vencido && statusBase === "ativo" ? "ativo" : "bloqueado";
 
   return {
     ...unidade,
     plano_faixa: planoCodigo,
     max_pessoas: Number(unidade.max_pessoas) || planoObj.maxPessoas,
     valor_mensal: Number(unidade.valor_mensal) || planoObj.valorMensal,
+    data_vencimento: unidade.data_vencimento ? String(unidade.data_vencimento).slice(0, 10) : null,
+    dias_restantes: diasRestantes,
+    vencido,
     ativo: ativoFlag,
     status_assinatura: statusLimpo
   };
@@ -50,18 +67,73 @@ export async function buscarUnidadePorSlug(slug) {
   return normalizarUnidade(data);
 }
 
+export async function listarUnidadesAdmin() {
+  if (!supabase) return [];
+  const { data, error } = await supabase
+    .from("unidades")
+    .select("*")
+    .order("nome");
+  if (error) throw error;
+  return (data || []).map(normalizarUnidade);
+}
+
+export async function criarUnidadeAdmin(dados) {
+  if (!supabase) throw new Error("Supabase não configurado.");
+  const slugLimpo = limparTexto(dados.slug, 80)
+    .toLowerCase()
+    .normalize("NFD")
+    .replace(/[\u0300-\u036f]/g, "")
+    .replace(/[^a-z0-9-]+/g, "-")
+    .replace(/(^-|-$)/g, "");
+
+  if (!slugLimpo) throw new Error("Slug da unidade inválido.");
+
+  const planoCodigo = normalizarCodigoPlano(dados.plano_faixa);
+  const planoObj = PLANOS_HORACERTA[planoCodigo];
+
+  const payload = {
+    nome: limparTexto(dados.nome, 100),
+    slug: slugLimpo,
+    email_titular: dados.email_titular ? limparTexto(dados.email_titular, 120).toLowerCase() : null,
+    plano_faixa: planoCodigo,
+    max_pessoas: planoObj.maxPessoas,
+    valor_mensal: planoObj.valorMensal,
+    status_assinatura: dados.status_assinatura === "bloqueado" ? "bloqueado" : "ativo",
+    data_vencimento: dados.data_vencimento || null,
+    ativo: dados.ativo !== false,
+    cor_primaria: "#0f4c5c",
+    cor_destaque: "#15803d"
+  };
+
+  const { data, error } = await supabase
+    .from("unidades")
+    .insert(payload)
+    .select("*")
+    .single();
+  if (error) throw error;
+  return normalizarUnidade(data);
+}
+
 export async function atualizarEstilizacaoUnidade(unidadeId, dados) {
   exigirUnidadeValida(unidadeId);
   const payload = {};
 
   if ("nome" in dados) payload.nome = limparTexto(dados.nome, 100);
   if ("email_titular" in dados) {
-    payload.email_titular = dados.email_titular ? limparTexto(dados.email_titular, 120) : null;
+    payload.email_titular = dados.email_titular
+      ? limparTexto(dados.email_titular, 120).toLowerCase()
+      : null;
   }
   if ("cor_primaria" in dados) payload.cor_primaria = limparTexto(dados.cor_primaria, 20);
   if ("cor_destaque" in dados) payload.cor_destaque = limparTexto(dados.cor_destaque, 20);
   if ("cor_travada" in dados) payload.cor_travada = Boolean(dados.cor_travada);
   if ("logo_svg_data" in dados) payload.logo_svg_data = dados.logo_svg_data || null;
+  if ("ativo" in dados) payload.ativo = Boolean(dados.ativo);
+  if ("data_vencimento" in dados) {
+    payload.data_vencimento = dados.data_vencimento
+      ? String(dados.data_vencimento).slice(0, 10)
+      : null;
+  }
   if ("status_assinatura" in dados) {
     payload.status_assinatura = dados.status_assinatura === "ativo" ? "ativo" : "bloqueado";
   }
@@ -80,7 +152,7 @@ export async function atualizarEstilizacaoUnidade(unidadeId, dados) {
     .select("*")
     .single();
   if (error) throw error;
-  return normalizarUnidade({ ...data, ...payload });
+  return normalizarUnidade(data);
 }
 
 export async function listarServicosAtivos(unidadeId) {
@@ -99,7 +171,7 @@ export async function listarProfissionaisUnidade(unidadeId, apenasAtivos = true)
   if (!supabase || !unidadeId || unidadeId === "demo") return [];
   let query = supabase
     .from("profissionais")
-    .select("*")
+    .select("id, nome, categoria, especialidade, codigo_link, ativo, unidade_id")
     .eq("unidade_id", unidadeId);
 
   if (apenasAtivos) {
@@ -119,6 +191,11 @@ export async function inserirProfissionalUnidade(unidadeId, dadosProfissional) {
     ? String(dadosProfissional.categoria).toLowerCase()
     : "profissional";
 
+  const senhaLimpa = String(dadosProfissional.senha_acesso || "").trim();
+  if (!senhaLimpa) {
+    throw new Error("Senha individual obrigatória para cadastrar funcionário.");
+  }
+
   const { data, error } = await supabase
     .from("profissionais")
     .insert({
@@ -130,16 +207,53 @@ export async function inserirProfissionalUnidade(unidadeId, dadosProfissional) {
       codigo_link: dadosProfissional.codigo_link
         ? limparTexto(dadosProfissional.codigo_link, 60)
         : null,
-      senha_acesso: dadosProfissional.senha_acesso
-        ? limparTexto(dadosProfissional.senha_acesso, 40)
-        : null,
+      senha_acesso: null,
       ativo: dadosProfissional.ativo !== false,
       unidade_id: unidadeId
     })
-    .select("*")
+    .select("id, nome, categoria, especialidade, codigo_link, ativo, unidade_id")
     .single();
   if (error) throw error;
+
+  const { data: okSenha, error: erroSenha } = await supabase.rpc(
+    "hc_definir_senha_funcionario",
+    {
+      p_unidade_id: unidadeId,
+      p_profissional_id: data.id,
+      p_nova_senha: senhaLimpa
+    }
+  );
+  if (erroSenha) throw erroSenha;
+  if (!okSenha) throw new Error("Falha ao gravar hash da senha do funcionário.");
+
   return data;
+}
+
+export async function definirSenhaFuncionarioUnidade(unidadeId, profissionalId, novaSenha) {
+  exigirUnidadeValida(unidadeId);
+  const senhaLimpa = String(novaSenha || "").trim();
+  if (!senhaLimpa) throw new Error("Informe a nova senha.");
+
+  const { data, error } = await supabase.rpc("hc_definir_senha_funcionario", {
+    p_unidade_id: unidadeId,
+    p_profissional_id: profissionalId,
+    p_nova_senha: senhaLimpa
+  });
+  if (error) throw error;
+  if (!data) throw new Error("Não foi possível atualizar a senha.");
+  return true;
+}
+
+export async function validarSenhaFuncionarioUnidade(unidadeId, profissionalId, senha) {
+  exigirUnidadeValida(unidadeId);
+  const { data, error } = await supabase.rpc("hc_validar_senha_funcionario", {
+    p_unidade_id: unidadeId,
+    p_profissional_id: profissionalId,
+    p_senha: String(senha || "")
+  });
+  if (error) throw error;
+  const linha = Array.isArray(data) ? data[0] : data;
+  return linha || { valido: false };
 }
 
 export async function atualizarStatusProfissionalUnidade(unidadeId, profissionalId, ativo) {
@@ -149,7 +263,7 @@ export async function atualizarStatusProfissionalUnidade(unidadeId, profissional
     .update({ ativo: Boolean(ativo) })
     .eq("id", profissionalId)
     .eq("unidade_id", unidadeId)
-    .select("*")
+    .select("id, nome, categoria, especialidade, codigo_link, ativo, unidade_id")
     .single();
   if (error) throw error;
   return data;
@@ -232,45 +346,52 @@ export async function criarSolicitacaoCliente(unidadeId, payload) {
 }
 
 export async function registrarFechamentoCaixaUnidade(unidadeId, registro) {
-  if (!supabase || !unidadeId || unidadeId === "demo") return null;
-  try {
-    const idEvento =
-      registro.id_evento ||
-      `hc-cx-${unidadeId}-${registro.data_referencia}-${Date.now()}`;
+  exigirUnidadeValida(unidadeId);
+  const idEvento =
+    registro.id_evento ||
+    `hc-cx-${unidadeId}-${registro.data_referencia}`;
 
-    const { data, error } = await supabase
-      .from("fechamentos_caixa")
-      .upsert(
-        {
-          unidade_id: unidadeId,
-          ...registro,
-          id_evento: idEvento
-        },
-        { onConflict: "id_evento", ignoreDuplicates: true }
-      )
-      .select("*")
-      .single();
-    if (error) return null;
-    return data;
-  } catch {
-    return null;
-  }
+  const { data, error } = await supabase
+    .from("fechamentos_caixa")
+    .upsert(
+      {
+        unidade_id: unidadeId,
+        data_referencia: registro.data_referencia,
+        valor_concluido: numeroSeguro(registro.valor_concluido, 0),
+        valor_previsto: numeroSeguro(registro.valor_previsto, 0),
+        total_atendimentos: Math.max(0, Math.floor(numeroSeguro(registro.total_atendimentos, 0))),
+        responsavel: limparTexto(registro.responsavel || "Operação", 120),
+        id_evento: idEvento,
+        criado_em: registro.criado_em || new Date().toISOString()
+      },
+      { onConflict: "id_evento", ignoreDuplicates: true }
+    )
+    .select("*")
+    .maybeSingle();
+
+  if (error) throw error;
+  if (data) return data;
+
+  const { data: existente, error: erroBusca } = await supabase
+    .from("fechamentos_caixa")
+    .select("*")
+    .eq("unidade_id", unidadeId)
+    .eq("id_evento", idEvento)
+    .maybeSingle();
+  if (erroBusca) throw erroBusca;
+  return existente;
 }
 
 export async function listarFechamentosCaixaUnidade(unidadeId) {
   if (!supabase || !unidadeId || unidadeId === "demo") return [];
-  try {
-    const { data, error } = await supabase
-      .from("fechamentos_caixa")
-      .select("*")
-      .eq("unidade_id", unidadeId)
-      .order("criado_em", { ascending: false })
-      .limit(10);
-    if (error) return [];
-    return data || [];
-  } catch {
-    return [];
-  }
+  const { data, error } = await supabase
+    .from("fechamentos_caixa")
+    .select("*")
+    .eq("unidade_id", unidadeId)
+    .order("criado_em", { ascending: false })
+    .limit(10);
+  if (error) throw error;
+  return data || [];
 }
 
 export async function listarInsumos(unidadeId) {
