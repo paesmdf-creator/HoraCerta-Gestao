@@ -14,47 +14,74 @@ const SUPABASE_PUBLISHABLE_KEY =
 
 export const supabase =
   SUPABASE_URL && SUPABASE_PUBLISHABLE_KEY
-    ? createClient(SUPABASE_URL, SUPABASE_PUBLISHABLE_KEY)
+    ? createClient(SUPABASE_URL, SUPABASE_PUBLISHABLE_KEY, {
+        auth: {
+          persistSession: true,
+          autoRefreshToken: true
+        }
+      })
     : null;
 
 export const PLANOS_HORACERTA = {
-  "1_a_2": {
-    codigo: "1_a_2",
-    label: "1 a 2 pessoas",
+  "1_pessoa": {
+    codigo: "1_pessoa",
+    label: "1 pessoa",
+    maxPessoas: 1,
     valorMensal: 49.9,
-    carenciaMeses: 6,
-    maxProfissionais: 2,
-    destaque: "Ideal para autônomo ou dupla",
+    permiteEquipe: false,
+    destaque: "Plano Individual",
     itens: [
       "Link de agendamento futuro com cálculo automático de tempo e valor",
       "Planilha de horários com confirmação/recusa e alerta sonoro",
-      "Link e QR Code individual + envio direto de retorno no WhatsApp"
+      "Link e QR Code de retorno direto no WhatsApp"
     ]
   },
-  ate_5: {
-    codigo: "ate_5",
-    label: "Até 5 membros",
-    valorMensal: 89.9,
-    carenciaMeses: 6,
-    maxProfissionais: 5,
-    destaque: "Para pequenas equipes e estúdios",
+  "2_pessoas": {
+    codigo: "2_pessoas",
+    label: "2 pessoas",
+    maxPessoas: 2,
+    valorMensal: 79.9,
+    permiteEquipe: false,
+    destaque: "Plano Dupla",
     itens: [
-      "Tudo do plano 1 a 2 pessoas para até 5 profissionais ativos",
-      "Login/PIN individual para cada funcionário cadastrado",
-      "Gráfico financeiro diário/mensal e fechamento de caixa"
+      "Tudo do plano 1 pessoa para até 2 atendimentos simultâneos",
+      "Financeiro diário e mensal com fechamento de caixa",
+      "Identidade visual personalizada da unidade"
     ]
   },
-  acima_5: {
-    codigo: "acima_5",
-    label: "Mais de 5 membros",
-    valorMensal: 139.9,
-    carenciaMeses: 6,
-    maxProfissionais: 999,
-    destaque: "Para operações maiores com múltiplos atendentes",
+  ate_5_pessoas: {
+    codigo: "ate_5_pessoas",
+    label: "Até 5 pessoas",
+    maxPessoas: 5,
+    valorMensal: 119.9,
+    permiteEquipe: true,
+    destaque: "Equipe até 5 pessoas",
     itens: [
-      "Equipe expandida acima de 5 membros com links e QR Codes individuais",
-      "Relatórios consolidados de fechamento diário e mensal",
-      "Gestão completa de agenda, insumos e identidade visual travada"
+      "Cadastro de funcionários com categorias (Profissional e Caixa)",
+      "Senha individual para acesso por funcionário",
+      "QR Code e link de retorno por profissional"
+    ]
+  },
+  ate_12_pessoas: {
+    codigo: "ate_12_pessoas",
+    label: "Até 12 pessoas",
+    maxPessoas: 12,
+    valorMensal: 159.9,
+    permiteEquipe: true,
+    destaque: "Equipe até 12 pessoas",
+    itens: [
+      "Tudo do plano até 5 pessoas expandido para até 12 pessoas",
+      "Gestão completa de categorias (Profissional e Caixa) e senhas individuais",
+      "Fechamento de caixa, gráficos e controle de insumos"
     ]
   }
 };
+
+export function normalizarCodigoPlano(codigo) {
+  const c = String(codigo || "").trim();
+  if (PLANOS_HORACERTA[c]) return c;
+  if (c === "1_a_2") return "1_pessoa";
+  if (c === "ate_5") return "ate_5_pessoas";
+  if (c === "acima_5") return "ate_12_pessoas";
+  return "1_pessoa";
+}
