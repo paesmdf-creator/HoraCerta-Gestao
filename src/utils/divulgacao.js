@@ -1,4 +1,24 @@
+const COR_HEX_REGEX = /^#[0-9a-fA-F]{3,8}$/;
 let moduloQrCache = null;
+
+function sanitizarCorHex(cor, fallback = "#0f172a") {
+  const valor = String(cor || "").trim();
+  return COR_HEX_REGEX.test(valor) ? valor : fallback;
+}
+
+function sanitizarUrlExterna(url, fallback) {
+  const bruto = String(url || "").trim();
+  if (!bruto) return fallback;
+  try {
+    const parsed = new URL(bruto);
+    if (parsed.protocol === "https:" || parsed.protocol === "http:") {
+      return parsed.toString();
+    }
+    return fallback;
+  } catch {
+    return fallback;
+  }
+}
 
 async function carregarModuloQrOficial() {
   if (moduloQrCache) return moduloQrCache;
@@ -14,15 +34,17 @@ async function carregarModuloQrOficial() {
 export function construirUrlBaseUnidade(slugUnidade, codigoAtendente = "") {
   const base = window.location.href.split("?")[0];
   const url = new URL(base);
-  url.searchParams.set("unidade", slugUnidade || "demo-unidade");
+  const slugLimpo =
+    String(slugUnidade || "demo-divulgacao").trim().toLowerCase() || "demo-divulgacao";
+  url.searchParams.set("unidade", slugLimpo);
   if (codigoAtendente) {
-    url.searchParams.set("atendente", codigoAtendente);
+    url.searchParams.set("atendente", String(codigoAtendente).trim());
   }
   return url.toString();
 }
 
 export function normalizarTelefoneWhatsapp(telefone) {
-  const digitos = String(telefone || "").replace(/\D/g, "");
+  const digitos = String(telefone || "").replace(/\D/g, "").slice(0, 15);
   if (!digitos) return "";
   if (digitos.startsWith("55") && digitos.length >= 12) return digitos;
   if (digitos.length === 10 || digitos.length === 11) return `55${digitos}`;
@@ -35,9 +57,14 @@ export function construirLinkWhatsappRetorno({
   telefoneCliente = "",
   linkAgendamento
 }) {
-  const assinatura = nomeProfissional ? ` com ${nomeProfissional}` : "";
+  const unidadeTexto = String(nomeUnidade || "HoraCerta Gestão").trim();
+  const assinatura = nomeProfissional ? ` com ${String(nomeProfissional).trim()}` : "";
+  const linkSeguro = sanitizarUrlExterna(
+    linkAgendamento,
+    construirUrlBaseUnidade("demo-divulgacao")
+  );
   const texto = encodeURIComponent(
-    `Olá! Aqui é da ${nomeUnidade}. Salve este contato para agendar seu próximo horário${assinatura} direto no sistema: ${linkAgendamento}`
+    `Olá! Aqui é da ${unidadeTexto}. Salve este contato para agendar seu próximo horário${assinatura} direto no sistema: ${linkSeguro}`
   );
   const foneNormalizado = normalizarTelefoneWhatsapp(telefoneCliente);
   return foneNormalizado
@@ -46,6 +73,9 @@ export function construirLinkWhatsappRetorno({
 }
 
 export function gerarQrFallbackSvg(texto, tamanho = 156, cor = "#0f172a") {
+  const conteudo = String(texto || "");
+  const dim = Math.max(64, Math.min(512, Number(tamanho) || 156));
+  const corSegura = sanitizarCorHex(cor, "#0f172a");
   const size = 25;
   const grid = Array.from({ length: size }, () => Array(size).fill(false));
 
@@ -72,12 +102,12 @@ export function gerarQrFallbackSvg(texto, tamanho = 156, cor = "#0f172a") {
 
   const bytes = [];
   let soma = 0;
-  for (let i = 0; i < texto.length; i++) {
-    const code = texto.charCodeAt(i) & 0xff;
+  for (let i = 0; i < conteudo.length; i++) {
+    const code = conteudo.charCodeAt(i) & 0xff;
     bytes.push(code);
     soma = (soma + code * (i + 1)) & 0xff;
   }
-  bytes.push(texto.length & 0xff, soma);
+  bytes.push(conteudo.length & 0xff, soma);
 
   const reservado = (r, c) =>
     (r < 8 && c < 8) ||
@@ -101,27 +131,29 @@ export function gerarQrFallbackSvg(texto, tamanho = 156, cor = "#0f172a") {
   for (let r = 0; r < size; r++) {
     for (let c = 0; c < size; c++) {
       if (grid[r][c]) {
-        rects += `<rect x="${c + 2}" y="${r + 2}" width="1" height="1" fill="${cor}" />`;
+        rects += `<rect x="${c + 2}" y="${r + 2}" width="1" height="1" fill="${corSegura}" />`;
       }
     }
   }
 
   const total = size + 4;
   return `data:image/svg+xml;utf8,${encodeURIComponent(
-    `<svg xmlns="http://www.w3.org/2000/svg" width="${tamanho}" height="${tamanho}" viewBox="0 0 ${total} ${total}"><rect width="${total}" height="${total}" rx="2" fill="#ffffff"/>${rects}</svg>`
+    `<svg xmlns="http://www.w3.org/2000/svg" width="${dim}" height="${dim}" viewBox="0 0 ${total} ${total}"><rect width="${total}" height="${total}" rx="2" fill="#ffffff"/>${rects}</svg>`
   )}`;
 }
 
 export async function gerarQrCodeDataUrl(texto, tamanho = 156, corEscura = "#0f172a") {
+  const corSegura = sanitizarCorHex(corEscura, "#0f172a");
+  const dim = Math.max(64, Math.min(512, Number(tamanho) || 156));
   const qrLib = await carregarModuloQrOficial();
   if (qrLib && typeof qrLib.toString === "function") {
     try {
-      const svgString = await qrLib.toString(texto, {
+      const svgString = await qrLib.toString(String(texto || ""), {
         type: "svg",
-        width: tamanho,
+        width: dim,
         margin: 2,
         color: {
-          dark: corEscura,
+          dark: corSegura,
           light: "#ffffff"
         }
       });
@@ -130,20 +162,26 @@ export async function gerarQrCodeDataUrl(texto, tamanho = 156, corEscura = "#0f1
       // Continua para o fallback determinístico
     }
   }
-  return gerarQrFallbackSvg(texto, tamanho, corEscura);
+  return gerarQrFallbackSvg(texto, dim, corSegura);
 }
 
-export function construirLinksDivulgacao(unidade, linkAgendamento) {
+export function construirLinksDivulgacao(unidade = {}, linkAgendamento) {
+  const nomeUnidade = String(unidade.nome || "HoraCerta Gestão").trim();
+  const linkSeguro = sanitizarUrlExterna(
+    linkAgendamento,
+    construirUrlBaseUnidade("demo-divulgacao")
+  );
   const texto = encodeURIComponent(
-    `Agende seu horário na ${unidade.nome} pelo link: ${linkAgendamento}`
+    `Agende seu horário na ${nomeUnidade} pelo link: ${linkSeguro}`
   );
 
-  const whatsapp = unidade.telefone_whatsapp
-    ? `https://wa.me/${normalizarTelefoneWhatsapp(unidade.telefone_whatsapp)}?text=${texto}`
+  const foneUnidade = normalizarTelefoneWhatsapp(unidade.telefone_whatsapp);
+  const whatsapp = foneUnidade
+    ? `https://wa.me/${foneUnidade}?text=${texto}`
     : `https://wa.me/?text=${texto}`;
 
-  const instagram = unidade.instagram_url || "https://www.instagram.com/";
-  const facebook = unidade.facebook_url || "https://www.facebook.com/";
+  const instagram = sanitizarUrlExterna(unidade.instagram_url, "https://www.instagram.com/");
+  const facebook = sanitizarUrlExterna(unidade.facebook_url, "https://www.facebook.com/");
 
   return {
     textoDecodificado: decodeURIComponent(texto),
