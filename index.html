@@ -1,192 +1,23 @@
-<!doctype html>
-<html lang="pt-BR">
-  <head>
-    <meta charset="UTF-8" />
-    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-    <title>HoraCerta Gestão</title>
-    <link id="link-manifest" rel="manifest" href="./manifest.webmanifest" />
-    <link
-      id="link-favicon"
-      rel="icon"
-      type="image/svg+xml"
-      href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='64' height='64' viewBox='0 0 160 160'%3E%3Crect width='160' height='160' rx='32' fill='%230f4c5c'/%3E%3Ccircle cx='126' cy='34' r='18' fill='%2315803d'/%3E%3Ctext x='80' y='96' text-anchor='middle' fill='%23ffffff' font-family='sans-serif' font-size='54' font-weight='700'%3EHC%3C/text%3E%3C/svg%3E"
-    />
-    <meta id="meta-theme-color" name="theme-color" content="#0f4c5c" />
-    <style>
-      :root {
-        --cor-primaria: #0f4c5c;
-        --cor-destaque: #15803d;
-        --fundo-app: #f8fafc;
-        --fundo-card: #ffffff;
-        --texto-principal: #0f172a;
-        --texto-suave: #475569;
-        --borda-suave: #e2e8f0;
-      }
-
-      *,
-      *::before,
-      *::after {
-        box-sizing: border-box;
-      }
-
-      body {
-        margin: 0;
-        font-family: system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
-        background: var(--fundo-app);
-        color: var(--texto-principal);
-        line-height: 1.45;
-      }
-
-      header {
-        background: var(--cor-primaria);
-        color: #ffffff;
-        padding: 14px 16px;
-        display: flex;
-        align-items: center;
-        justify-content: space-between;
-        gap: 12px;
-        flex-wrap: wrap;
-      }
-
-      .acoes-topo {
-        display: flex;
-        align-items: center;
-        gap: 8px;
-        flex-wrap: wrap;
-      }
-
-      main {
-        max-width: 980px;
-        margin: 0 auto;
-        padding: 16px;
-        display: grid;
-        gap: 16px;
-      }
-
-      .card {
-        background: var(--fundo-card);
-        border: 1px solid var(--borda-suave);
-        border-radius: 12px;
-        padding: 16px;
-      }
-
-      .btn {
-        background: var(--cor-destaque);
-        color: #ffffff;
-        border: none;
-        border-radius: 8px;
-        padding: 10px 14px;
-        font-weight: 600;
-        cursor: pointer;
-        text-decoration: none;
-        display: inline-flex;
-        align-items: center;
-        justify-content: center;
-        gap: 6px;
-      }
-
-      .btn-secundario {
-        background: transparent;
-        color: var(--texto-principal);
-        border: 1px solid var(--borda-suave);
-      }
-
-      .btn:disabled {
-        opacity: 0.55;
-        cursor: not-allowed;
-      }
-
-      .grid-2 {
-        display: grid;
-        grid-template-columns: repeat(auto-fit, minmax(260px, 1fr));
-        gap: 12px;
-      }
-
-      .grid-3 {
-        display: grid;
-        grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
-        gap: 12px;
-      }
-
-      .oculto {
-        display: none !important;
-      }
-
-      label {
-        display: block;
-        font-size: 13px;
-        font-weight: 600;
-        color: var(--texto-suave);
-        margin-bottom: 4px;
-      }
-
-      input,
-      select,
-      textarea,
-      button {
-        font-size: 15px;
-        font-family: inherit;
-      }
-
-      input,
-      select,
-      textarea {
-        width: 100%;
-        padding: 10px;
-        border: 1px solid var(--borda-suave);
-        border-radius: 8px;
-        background: #ffffff;
-        color: var(--texto-principal);
-      }
-
-      textarea {
-        min-height: 84px;
-        resize: vertical;
-      }
-
-      input[type="color"] {
-        padding: 4px;
-        height: 42px;
-      }
-
-      code {
-        background: #f1f5f9;
-        padding: 2px 6px;
-        border-radius: 4px;
-      }
-    </style>
-  </head>
-  <body>
-    <header id="topo-unidade">
-      <div style="display:flex;align-items:center;gap:10px;">
-        <img
-          id="logo-unidade"
-          alt="Logo da unidade"
-          width="42"
-          height="42"
-          src="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='64' height='64' viewBox='0 0 160 160'%3E%3Crect width='160' height='160' rx='32' fill='%23ffffff'/%3E%3Ctext x='80' y='98' text-anchor='middle' fill='%230f4c5c' font-family='sans-serif' font-size='52' font-weight='700'%3EHC%3C/text%3E%3C/svg%3E"
-          style="border-radius:8px;background:#fff;object-fit:cover;"
-        />
-        <div>
-          <strong id="nome-unidade">HoraCerta Gestão</strong>
-          <div id="subtitulo-unidade" style="font-size:12px;opacity:.9;">Agendamento e operação</div>
-        </div>
-      </div>
-      <div class="acoes-topo">
-        <button id="btn-instalar-app" class="btn oculto" type="button">Instalar app</button>
-        <button
-          id="btn-alternar-visao"
-          class="btn btn-secundario"
-          style="color:#fff;border-color:rgba(255,255,255,.35);"
-          type="button"
-        >
-          Acesso Equipe / ADM
-        </button>
-      </div>
-    </header>
-
-    <main id="app-root"></main>
-
-    <script type="module" src="./src/app.js"></script>
-  </body>
-</html>
+{
+  "name": "HoraCerta Gestão",
+  "short_name": "HoraCerta",
+  "start_url": "./?unidade=demo-divulgacao",
+  "scope": "./",
+  "display": "standalone",
+  "background_color": "#f8fafc",
+  "theme_color": "#0f4c5c",
+  "icons": [
+    {
+      "src": "./icon-192.png",
+      "sizes": "192x192",
+      "type": "image/png",
+      "purpose": "any"
+    },
+    {
+      "src": "./icon-512.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "any"
+    }
+  ]
+}
