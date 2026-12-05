@@ -1,4 +1,8 @@
-import { PLANOS_HORACERTA, supabase } from "./config/supabase.js";
+import {
+  PLANOS_HORACERTA,
+  normalizarCodigoPlano,
+  supabase
+} from "./config/supabase.js";
 import {
   calcularTotaisServicos,
   gerarBlocos30Min,
@@ -31,22 +35,20 @@ import {
   registrarFechamentoCaixaUnidade
 } from "./services/horacertaService.js";
 
-const CARENCIA_PADRAO_MESES = 6;
-const TOLERANCIA_ATRASO_DIAS = 5;
-
 const params = new URLSearchParams(window.location.search);
-const slugUnidade = (params.get("unidade") || "demo-unidade").trim();
+const slugUnidade = (params.get("unidade") || "demo-divulgacao").trim().toLowerCase();
 const codigoAtendenteLink = (params.get("atendente") || "").trim();
 const hojeIso = obterDataLocalIso(new Date());
 const mesAtualIso = hojeIso.slice(0, 7);
 
 const estado = {
   modoInterno: false,
-  nivelAcesso: "visitante", // "visitante" | "funcionario" | "titular" | "adm"
+  nivelAcesso: "visitante",
+  categoriaFuncionario: "",
   usuarioAutenticado: "",
   funcionarioLogado: null,
   erroLogin: "",
-  abaInterna: "agenda", // "agenda" | "equipe" | "financeiro" | "estilo" | "planos" | "divulgacao" | "insumos"
+  abaInterna: "agenda",
   dataAgendamentoCliente: hojeIso,
   agendamentosClienteDia: [],
   ultimoLinkRetornoCliente: "",
@@ -65,17 +67,16 @@ const estado = {
     slug: slugUnidade,
     nome: "HoraCerta Gestão",
     email_titular: "",
-    plano_faixa: "1_a_2",
+    plano_faixa: "1_pessoa",
+    max_pessoas: 1,
     valor_mensal: 49.9,
-    carencia_meses: CARENCIA_PADRAO_MESES,
-    data_inicio_ciclo: hojeIso,
-    data_vencimento: null,
     status_assinatura: "ativo",
-    bloqueado_por_atraso: false,
+    ativo: true,
     cor_primaria: "#0f4c5c",
     cor_destaque: "#15803d",
     cor_travada: false,
-    logo_svg_data: null
+    logo_svg_data: null,
+    e_divulgacao: false
   },
   servicos: [],
   profissionais: [],
@@ -102,109 +103,19 @@ function temAcessoAdm() {
   return estado.nivelAcesso === "adm" && Boolean(estado.usuarioAutenticado);
 }
 
-function parseDataSegura(valor) {
-  if (!valor) return null;
-  if (valor instanceof Date && !Number.isNaN(valor.getTime())) return valor;
-  const texto = String(valor).trim();
-  if (/^\d{4}-\d{2}-\d{2}$/.test(texto)) {
-    const [ano, mes, dia] = texto.split("-").map(Number);
-    const d = new Date(ano, mes - 1, dia, 12, 0, 0, 0);
-    return Number.isNaN(d.getTime()) ? null : d;
-  }
-  const d = new Date(texto);
-  return Number.isNaN(d.getTime()) ? null : d;
-}
-
-function adicionarMesesData(dataBase, meses) {
-  const base = parseDataSegura(dataBase) || new Date();
-  const copia = new Date(base.getTime());
-  copia.setMonth(copia.getMonth() + Number(meses || 0));
-  return copia;
-}
-
-function diferencaDiasCorridos(dataVencimento, dataReferencia = new Date()) {
-  const venc = parseDataSegura(dataVencimento);
-  const ref = parseDataSegura(dataReferencia) || new Date();
-  if (!venc) return 0;
-
-  const inicioDiaVenc = new Date(venc.getFullYear(), venc.getMonth(), venc.getDate()).getTime();
-  const inicioDiaRef = new Date(ref.getFullYear(), ref.getMonth(), ref.getDate()).getTime();
-  return Math.floor((inicioDiaRef - inicioDiaVenc) / 86400000);
-}
-
-function avaliarSituacaoAssinatura(unidade = {}) {
-  const carenciaMeses = Number(unidade.carencia_meses ?? CARENCIA_PADRAO_MESES) || CARENCIA_PADRAO_MESES;
-  const statusExplicitado = String(unidade.status_assinatura || "").toLowerCase();
-
-  const inicioCiclo = parseDataSegura(
-    unidade.data_inicio_ciclo || unidade.criado_em || unidade.created_at
+function assinaturaEstaAtiva() {
+  if (temAcessoAdm()) return true;
+  return (
+    estado.unidade.ativo !== false &&
+    String(estado.unidade.status_assinatura || "ativo").toLowerCase() === "ativo"
   );
-  const fimCarencia = inicioCiclo ? adicionarMesesData(inicioCiclo, carenciaMeses) : null;
-
-  const dataVencimento = parseDataSegura(
-    unidade.data_vencimento || unidade.vencimento_em || unidade.proximo_vencimento
-  );
-
-  const diasAtraso = dataVencimento ? diferencaDiasCorridos(dataVencimento, new Date()) : 0;
-  const diasRestantesTolerancia = Math.max(0, TOLERANCIA_ATRASO_DIAS - diasAtraso);
-
-  const bloqueioManual =
-    Boolean(unidade.bloqueado_por_atraso) ||
-    ["bloqueado", "suspenso", "inadimplente", "cancelado"].includes(statusExplicitado);
-
-  if (bloqueioManual || diasAtraso > TOLERANCIA_ATRASO_DIAS) {
-    return {
-      situacao: "bloqueado",
-      bloqueada: true,
-      emTolerancia: false,
-      carenciaMeses,
-      fimCarencia,
-      dataVencimento,
-      diasAtraso: Math.max(diasAtraso, TOLERANCIA_ATRASO_DIAS + 1),
-      diasRestantesTolerancia: 0,
-      mensagem:
-        diasAtraso > TOLERANCIA_ATRASO_DIAS
-          ? `Assinatura em atraso há ${diasAtraso} dia(s) (tolerância de ${TOLERANCIA_ATRASO_DIAS} dias expirada). Acesso bloqueado até regularização.`
-          : "Acesso bloqueado por pendência na assinatura. Regularize para retomar a operação."
-    };
-  }
-
-  if (diasAtraso >= 1 && diasAtraso <= TOLERANCIA_ATRASO_DIAS) {
-    return {
-      situacao: "tolerancia",
-      bloqueada: false,
-      emTolerancia: true,
-      carenciaMeses,
-      fimCarencia,
-      dataVencimento,
-      diasAtraso,
-      diasRestantesTolerancia,
-      mensagem: `Atenção: vencimento há ${diasAtraso} dia(s). Janela de tolerância de ${TOLERANCIA_ATRASO_DIAS} dias ativa (${diasRestantesTolerancia} dia(s) restante(s) antes do bloqueio automático).`
-    };
-  }
-
-  return {
-    situacao: "em_dia",
-    bloqueada: false,
-    emTolerancia: false,
-    carenciaMeses,
-    fimCarencia,
-    dataVencimento,
-    diasAtraso: 0,
-    diasRestantesTolerancia: TOLERANCIA_ATRASO_DIAS,
-    mensagem: fimCarencia
-      ? `Assinatura regular • Carência mínima: ${carenciaMeses} meses (até ${fimCarencia.toLocaleDateString("pt-BR")}).`
-      : `Assinatura regular • Carência mínima: ${carenciaMeses} meses.`
-  };
 }
 
-function exigirAssinaturaLiberada(msgCustomizada) {
-  const info = avaliarSituacaoAssinatura(estado.unidade);
-  if (!info.bloqueada || temAcessoAdm()) return true;
+function exigirAssinaturaAtiva(msgCustomizada) {
+  if (assinaturaEstaAtiva()) return true;
   estado.avisoSistema =
     msgCustomizada ||
-    info.mensagem ||
-    "Operação bloqueada por atraso na assinatura após o prazo de tolerância de 5 dias.";
+    "Operação bloqueada: assinatura da unidade inativa no momento.";
   render();
   return false;
 }
@@ -256,21 +167,32 @@ function formatarHoraLocal(isoString) {
 }
 
 function obterPlanoAtivo() {
-  return PLANOS_HORACERTA[estado.unidade.plano_faixa] || PLANOS_HORACERTA["1_a_2"];
+  const codigo = normalizarCodigoPlano(estado.unidade.plano_faixa);
+  return PLANOS_HORACERTA[codigo] || PLANOS_HORACERTA["1_pessoa"];
 }
 
-function obterPinesFuncionarios() {
+function planoPermiteEquipe() {
+  const plano = obterPlanoAtivo();
+  return Boolean(plano.permiteEquipe) && Number(plano.maxPessoas || 1) > 2;
+}
+
+function obterSenhasFuncionarios() {
   try {
-    return JSON.parse(localStorage.getItem(`horacerta_pines_${estado.unidade.slug}`) || "{}");
+    return JSON.parse(
+      localStorage.getItem(`horacerta_senhas_${estado.unidade.slug}`) || "{}"
+    );
   } catch {
     return {};
   }
 }
 
-function salvarPinFuncionario(profissionalId, pin) {
-  const atual = obterPinesFuncionarios();
-  atual[profissionalId] = String(pin).trim();
-  localStorage.setItem(`horacerta_pines_${estado.unidade.slug}`, JSON.stringify(atual));
+function salvarSenhaFuncionario(profissionalId, senha) {
+  const atual = obterSenhasFuncionarios();
+  atual[profissionalId] = String(senha).trim();
+  localStorage.setItem(
+    `horacerta_senhas_${estado.unidade.slug}`,
+    JSON.stringify(atual)
+  );
 }
 
 function obterFechamentosLocais() {
@@ -285,6 +207,9 @@ function obterFechamentosLocais() {
 
 function salvarFechamentoLocal(item) {
   const atual = obterFechamentosLocais();
+  if (item.id_evento && atual.some((x) => x.id_evento === item.id_evento)) {
+    return atual;
+  }
   atual.unshift(item);
   const limitado = atual.slice(0, 15);
   localStorage.setItem(
@@ -341,14 +266,14 @@ function assinarRealtimeAgendamentos(unidadeId) {
       {
         event: "INSERT",
         schema: "public",
-        table: "hc_agendamentos",
-        filter: `loja_id=eq.${unidadeId}`
+        table: "agendamentos",
+        filter: `unidade_id=eq.${unidadeId}`
       },
       async (payload) => {
-        if (String(payload?.new?.loja_id) !== String(unidadeId)) return;
+        if (String(payload?.new?.unidade_id) !== String(unidadeId)) return;
         tocarAlertaSolicitacao();
         const clienteNome = payload?.new?.cliente_nome || "Cliente";
-        estado.avisoSistema = `Nova solicitação prévia de ${clienteNome}! Confirme ou recuse na planilha.`;
+        estado.avisoSistema = `Nova solicitação de ${clienteNome}! Confirme ou recuse na planilha.`;
         try {
           [estado.agendamentos, estado.agendamentosClienteDia, estado.agendamentosMes] =
             await Promise.all([
@@ -375,7 +300,7 @@ async function carregarDados(dataAgenda = estado.dataFiltroAgenda) {
 
   if (!supabase) {
     aplicarTemaUnidade(estado.unidade);
-    estado.erroConexao = "Configuração do Supabase ausente (URL ou chave não definida).";
+    estado.erroConexao = "Configuração do Supabase ausente.";
     render();
     return;
   }
@@ -392,9 +317,8 @@ async function carregarDados(dataAgenda = estado.dataFiltroAgenda) {
     estado.unidade = {
       ...estado.unidade,
       ...unidadeBanco,
-      carencia_meses: Number(unidadeBanco.carencia_meses ?? CARENCIA_PADRAO_MESES) || CARENCIA_PADRAO_MESES,
-      status_assinatura: unidadeBanco.status_assinatura || "ativo",
-      bloqueado_por_atraso: Boolean(unidadeBanco.bloqueado_por_atraso)
+      plano_faixa: normalizarCodigoPlano(unidadeBanco.plano_faixa),
+      status_assinatura: unidadeBanco.status_assinatura || "ativo"
     };
 
     if (!estado.unidade.logo_svg_data) {
@@ -406,15 +330,21 @@ async function carregarDados(dataAgenda = estado.dataFiltroAgenda) {
     }
     aplicarTemaUnidade(estado.unidade);
 
-    const [servicos, profissionaisAtivos, todosProf, agendamentos, agendamentosMes, fechamentosBanco] =
-      await Promise.all([
-        listarServicosAtivos(estado.unidade.id),
-        listarProfissionaisUnidade(estado.unidade.id, true),
-        listarProfissionaisUnidade(estado.unidade.id, false),
-        listarAgendamentosDia(estado.unidade.id, dataAgenda),
-        listarAgendamentosMes(estado.unidade.id, estado.mesFiltroFinanceiro),
-        listarFechamentosCaixaUnidade(estado.unidade.id)
-      ]);
+    const [
+      servicos,
+      profissionaisAtivos,
+      todosProf,
+      agendamentos,
+      agendamentosMes,
+      fechamentosBanco
+    ] = await Promise.all([
+      listarServicosAtivos(estado.unidade.id),
+      listarProfissionaisUnidade(estado.unidade.id, true),
+      listarProfissionaisUnidade(estado.unidade.id, false),
+      listarAgendamentosDia(estado.unidade.id, dataAgenda),
+      listarAgendamentosMes(estado.unidade.id, estado.mesFiltroFinanceiro),
+      listarFechamentosCaixaUnidade(estado.unidade.id)
+    ]);
 
     estado.servicos = servicos || [];
     estado.profissionais = profissionaisAtivos || [];
@@ -442,9 +372,7 @@ async function carregarDados(dataAgenda = estado.dataFiltroAgenda) {
 }
 
 function renderVisaoCliente() {
-  const assinatura = avaliarSituacaoAssinatura(estado.unidade);
-
-  if (assinatura.bloqueada) {
+  if (!assinaturaEstaAtiva()) {
     root.innerHTML = `
       ${
         estado.erroConexao
@@ -453,7 +381,7 @@ function renderVisaoCliente() {
       }
       <section class="card" style="border-color:#b91c1c;">
         <h2 style="margin-top:0;color:#b91c1c;">Agendamento Temporariamente Indisponível</h2>
-        <p style="margin:0;color:var(--texto-suave);">${escaparHtml(assinatura.mensagem)}</p>
+        <p style="margin:0;color:var(--texto-suave);">Esta unidade está com a assinatura inativa no momento.</p>
       </section>
     `;
     return;
@@ -522,7 +450,7 @@ function renderVisaoCliente() {
                         }>${escaparHtml(p.nome)}</option>`
                     )
                     .join("")
-                : `<option value="">Nenhum profissional cadastrado</option>`
+                : `<option value="">Atendimento geral da unidade</option>`
             }
           </select>
         </div>
@@ -560,7 +488,7 @@ function renderVisaoCliente() {
       ${
         estado.ultimoLinkRetornoCliente
           ? `<div style="margin-top:14px;padding:12px;border:1px solid var(--borda-suave);border-radius:10px;background:#f8fafc;">
-              <strong>Pronto!</strong> Guarde seu link direto para reagendar em 15 ou 30 dias:
+              <strong>Pronto!</strong> Guarde seu link direto para reagendar:
               <div style="margin-top:8px;display:flex;gap:8px;flex-wrap:wrap;">
                 <a class="btn" href="${escaparHtml(estado.ultimoLinkRetornoCliente)}" target="_blank" rel="noopener">Receber link no meu WhatsApp</a>
               </div>
@@ -644,10 +572,9 @@ function renderVisaoCliente() {
   document.getElementById("form-cliente").addEventListener("submit", async (e) => {
     e.preventDefault();
     if (estado.salvando) return;
-
-    const infoAssinatura = avaliarSituacaoAssinatura(estado.unidade);
-    if (infoAssinatura.bloqueada) {
-      document.getElementById("msg-cliente").textContent = infoAssinatura.mensagem;
+    if (!assinaturaEstaAtiva()) {
+      document.getElementById("msg-cliente").textContent =
+        "Assinatura da unidade inativa no momento.";
       return;
     }
 
@@ -666,22 +593,18 @@ function renderVisaoCliente() {
     const profissionalId =
       profissionalPreSelecionado && codigoAtendenteLink
         ? profissionalPreSelecionado.id
-        : document.getElementById("cli-profissional").value;
-
-    if (!profissionalId) {
-      document.getElementById("msg-cliente").textContent = "Selecione um profissional.";
-      return;
-    }
+        : document.getElementById("cli-profissional").value || null;
 
     const inicioIso = document.getElementById("cli-horario").value;
-    const agsProf = estado.agendamentosClienteDia.filter(
-      (a) => String(a.profissional_id) === String(profissionalId)
-    );
-
-    if (horarioOcupado(inicioIso, totais.duracaoTotalMinutos, agsProf)) {
-      document.getElementById("msg-cliente").textContent =
-        "Esse horário já está ocupado nessa data para o profissional escolhido.";
-      return;
+    if (profissionalId) {
+      const agsProf = estado.agendamentosClienteDia.filter(
+        (a) => String(a.profissional_id) === String(profissionalId)
+      );
+      if (horarioOcupado(inicioIso, totais.duracaoTotalMinutos, agsProf)) {
+        document.getElementById("msg-cliente").textContent =
+          "Esse horário já está ocupado nessa data para o profissional escolhido.";
+        return;
+      }
     }
 
     estado.salvando = true;
@@ -689,18 +612,13 @@ function renderVisaoCliente() {
     btn.disabled = true;
 
     try {
-      const fimDate = new Date(new Date(inicioIso).getTime() + totais.duracaoTotalMinutos * 60000);
       const contatoCliente = document.getElementById("cli-contato").value.trim();
       await criarSolicitacaoCliente(estado.unidade.id, {
         profissional_id: profissionalId,
         cliente_nome: nomeCliente,
         cliente_contato: contatoCliente || null,
         servicos_ids: marcados.map((m) => m.id),
-        servicos_resumo: totais.resumo,
-        valor_total: totais.valorTotal,
-        duracao_total_minutos: totais.duracaoTotalMinutos,
         data_hora_inicio: inicioIso,
-        data_hora_fim: fimDate.toISOString(),
         origem: codigoAtendenteLink ? "qr_profissional" : "link_cliente"
       });
       tocarAlertaSolicitacao();
@@ -737,40 +655,50 @@ function renderVisaoCliente() {
 
 async function validarAdmMasterSupabase(credencial) {
   if (!supabase || !credencial) return null;
-  const termo = String(credencial).trim();
+  const termo = String(credencial).trim().toLowerCase();
   if (!termo) return null;
 
-  const { data, error } = await supabase
-    .from("platform_admins")
-    .select("user_id, email")
-    .limit(50);
+  const { data: sessaoData } = await supabase.auth.getUser();
+  const userAuth = sessaoData?.user || null;
 
-  if (!error && Array.isArray(data) && data.length) {
-    const encontrado = data.find(
-      (row) => row.email && String(row.email).trim().toLowerCase() === termo.toLowerCase()
-    );
-    if (encontrado) return encontrado.email;
+  if (userAuth) {
+    const { data: perfil } = await supabase
+      .from("perfis_acesso")
+      .select("role, ativo")
+      .eq("user_id", userAuth.id)
+      .eq("ativo", true)
+      .maybeSingle();
+
+    if (
+      perfil &&
+      String(perfil.role || "").toLowerCase() === "admin_master" &&
+      String(userAuth.email || "").toLowerCase() === termo
+    ) {
+      return userAuth.email || termo;
+    }
   }
 
   return null;
 }
 
 function renderTelaAutenticacaoInterna() {
-  const listaProf = estado.todosProfissionais.length ? estado.todosProfissionais : estado.profissionais;
+  const listaProf = estado.todosProfissionais.length
+    ? estado.todosProfissionais
+    : estado.profissionais;
 
   root.innerHTML = `
     <section class="card">
       <h2>Acesso ao Sistema — ${escaparHtml(estado.unidade.nome)}</h2>
       <p style="color:var(--texto-suave);margin:6px 0 14px;">
-        Selecione o perfil: funcionário (apenas login/PIN individual), titular da unidade ou ADM Master.
+        Entre com seu acesso de funcionário (categoria e senha individual), titular da unidade ou administração.
       </p>
       <form id="form-acesso-interno" class="grid-2">
         <div>
           <label for="login-perfil">Tipo de acesso</label>
           <select id="login-perfil">
-            <option value="funcionario">Funcionário (Login / PIN individual)</option>
+            <option value="funcionario">Funcionário (Categoria e senha individual)</option>
             <option value="titular">Titular da Unidade</option>
-            <option value="adm">ADM Master</option>
+            <option value="adm">Acesso Administrativo</option>
           </select>
         </div>
         <div id="campo-funcionario-select">
@@ -781,7 +709,9 @@ function renderTelaAutenticacaoInterna() {
                 ? listaProf
                     .map(
                       (p) =>
-                        `<option value="${escaparHtml(p.id)}">${escaparHtml(p.nome)} (${escaparHtml(p.codigo_link || "sem código")})</option>`
+                        `<option value="${escaparHtml(p.id)}">${escaparHtml(p.nome)} (${escaparHtml(
+                          String(p.categoria || "profissional").toUpperCase()
+                        )})</option>`
                     )
                     .join("")
                 : `<option value="">Nenhum funcionário cadastrado</option>`
@@ -789,8 +719,8 @@ function renderTelaAutenticacaoInterna() {
           </select>
         </div>
         <div>
-          <label id="label-credencial" for="login-credencial">PIN individual do funcionário</label>
-          <input type="password" id="login-credencial" required placeholder="Digite o PIN (ex.: 1234)" />
+          <label id="label-credencial" for="login-credencial">Senha individual do funcionário</label>
+          <input type="password" id="login-credencial" required placeholder="Digite a senha individual" />
         </div>
         <div style="grid-column:1 / -1;display:flex;align-items:center;gap:10px;flex-wrap:wrap;">
           <button type="submit" class="btn">Entrar</button>
@@ -813,19 +743,19 @@ function renderTelaAutenticacaoInterna() {
     const perfil = selectPerfil.value;
     if (perfil === "funcionario") {
       campoFunc.classList.remove("oculto");
-      labelCred.textContent = "PIN / Código individual do funcionário";
+      labelCred.textContent = "Senha individual do funcionário";
       inputCred.type = "password";
-      inputCred.placeholder = "Ex.: 1234";
+      inputCred.placeholder = "Digite a senha individual";
     } else if (perfil === "titular") {
       campoFunc.classList.add("oculto");
       labelCred.textContent = "E-mail do titular da unidade";
-      inputCred.type = "text";
-      inputCred.placeholder = "Ex.: titular@unidade.com";
+      inputCred.type = "email";
+      inputCred.placeholder = "titular@unidade.com";
     } else {
       campoFunc.classList.add("oculto");
-      labelCred.textContent = "E-mail do ADM Master";
+      labelCred.textContent = "E-mail administrativo";
       inputCred.type = "email";
-      inputCred.placeholder = "Ex.: admin@plataforma.com";
+      inputCred.placeholder = "admin@dominio.com";
     }
   };
 
@@ -842,6 +772,7 @@ function renderTelaAutenticacaoInterna() {
       const emailValidado = await validarAdmMasterSupabase(credencial);
       if (emailValidado) {
         estado.nivelAcesso = "adm";
+        estado.categoriaFuncionario = "";
         estado.usuarioAutenticado = emailValidado;
         estado.funcionarioLogado = null;
         estado.abaInterna = "agenda";
@@ -849,7 +780,7 @@ function renderTelaAutenticacaoInterna() {
         render();
         return;
       }
-      estado.erroLogin = "Acesso ADM Master não autorizado para este e-mail.";
+      estado.erroLogin = "Acesso não autorizado para este perfil.";
       render();
       return;
     }
@@ -863,6 +794,7 @@ function renderTelaAutenticacaoInterna() {
 
       if (valido) {
         estado.nivelAcesso = "titular";
+        estado.categoriaFuncionario = "";
         estado.usuarioAutenticado = credencial;
         estado.funcionarioLogado = null;
         estado.abaInterna = "agenda";
@@ -877,21 +809,23 @@ function renderTelaAutenticacaoInterna() {
 
     const funcId = document.getElementById("login-funcionario-id")?.value;
     const profEscolhido = listaProf.find((p) => String(p.id) === String(funcId));
-    if (!profEscolhido) {
-      estado.erroLogin = "Selecione um funcionário cadastrado.";
+    if (!profEscolhido || profEscolhido.ativo === false) {
+      estado.erroLogin = "Selecione um funcionário ativo cadastrado.";
       render();
       return;
     }
 
-    const pines = obterPinesFuncionarios();
-    const pinEsperado = pines[profEscolhido.id] || profEscolhido.pin || "1234";
-    if (credencial !== String(pinEsperado) && credencial !== String(profEscolhido.codigo_link || "")) {
-      estado.erroLogin = `PIN inválido para ${profEscolhido.nome}.`;
+    const senhas = obterSenhasFuncionarios();
+    const senhaEsperada = senhas[profEscolhido.id] || profEscolhido.senha_acesso || "";
+    if (!senhaEsperada || credencial !== String(senhaEsperada)) {
+      estado.erroLogin = `Senha individual inválida para ${profEscolhido.nome}.`;
       render();
       return;
     }
 
+    const cat = String(profEscolhido.categoria || "profissional").toLowerCase();
     estado.nivelAcesso = "funcionario";
+    estado.categoriaFuncionario = cat === "caixa" ? "caixa" : "profissional";
     estado.funcionarioLogado = profEscolhido;
     estado.usuarioAutenticado = profEscolhido.nome;
     estado.abaInterna = "agenda";
@@ -934,11 +868,19 @@ function renderGraficoBarrasSvg(titulo, itens) {
 }
 
 function renderAbaAgenda() {
-  const ehFuncionario = estado.nivelAcesso === "funcionario" && estado.funcionarioLogado;
-  const baseAgendamentos = ehFuncionario
-    ? estado.agendamentos.filter((a) => String(a.profissional_id) === String(estado.funcionarioLogado.id))
+  const ehProfissionalSozinho =
+    estado.nivelAcesso === "funcionario" &&
+    estado.funcionarioLogado &&
+    estado.categoriaFuncionario !== "caixa";
+
+  const baseAgendamentos = ehProfissionalSozinho
+    ? estado.agendamentos.filter(
+        (a) => String(a.profissional_id) === String(estado.funcionarioLogado.id)
+      )
     : estado.profissionalFiltroAgenda !== "todos"
-    ? estado.agendamentos.filter((a) => String(a.profissional_id) === String(estado.profissionalFiltroAgenda))
+    ? estado.agendamentos.filter(
+        (a) => String(a.profissional_id) === String(estado.profissionalFiltroAgenda)
+      )
     : estado.agendamentos;
 
   const linhas = baseAgendamentos.length
@@ -977,44 +919,47 @@ function renderAbaAgenda() {
         .join("")
     : `<tr><td colspan="7" style="padding:12px;color:var(--texto-suave);">Nenhum agendamento para ${escaparHtml(estado.dataFiltroAgenda)}.</td></tr>`;
 
-  const cartaoQrFuncionario = ehFuncionario
-    ? (() => {
-        const linkFunc = construirUrlBaseUnidade(
-          estado.unidade.slug,
-          estado.funcionarioLogado.codigo_link || ""
-        );
-        const qrFunc = lerQrEmCache(linkFunc);
-        const whatsFunc = construirLinkWhatsappRetorno({
-          nomeUnidade: estado.unidade.nome,
-          nomeProfissional: estado.funcionarioLogado.nome,
-          linkAgendamento: linkFunc
-        });
-        return `
-          <div style="display:flex;align-items:center;gap:14px;flex-wrap:wrap;padding:12px;margin-bottom:14px;border:1px solid var(--borda-suave);border-radius:10px;background:#f8fafc;">
-            <img src="${escaparHtml(qrFunc)}" alt="QR Code do profissional" width="120" height="120" style="border-radius:8px;border:1px solid var(--borda-suave);" />
-            <div style="flex:1;min-width:220px;">
-              <strong>Seu QR Code / Link de Retorno (${escaparHtml(estado.funcionarioLogado.nome)})</strong>
-              <p style="margin:4px 0 8px;font-size:13px;color:var(--texto-suave);">Mostre o QR Code ou envie no WhatsApp do cliente para ele marcar retornos futuros direto com você.</p>
-              <div style="display:flex;gap:8px;flex-wrap:wrap;">
-                <a class="btn" href="${escaparHtml(whatsFunc)}" target="_blank" rel="noopener" style="font-size:13px;padding:7px 12px;">Enviar no WhatsApp</a>
-                <button type="button" class="btn btn-secundario btn-copiar-link" data-link="${escaparHtml(linkFunc)}" style="font-size:13px;padding:7px 12px;">Copiar link</button>
+  const cartaoQrFuncionario =
+    estado.nivelAcesso === "funcionario" && estado.funcionarioLogado
+      ? (() => {
+          const linkFunc = construirUrlBaseUnidade(
+            estado.unidade.slug,
+            estado.funcionarioLogado.codigo_link || ""
+          );
+          const qrFunc = lerQrEmCache(linkFunc);
+          const whatsFunc = construirLinkWhatsappRetorno({
+            nomeUnidade: estado.unidade.nome,
+            nomeProfissional: estado.funcionarioLogado.nome,
+            linkAgendamento: linkFunc
+          });
+          return `
+            <div style="display:flex;align-items:center;gap:14px;flex-wrap:wrap;padding:12px;margin-bottom:14px;border:1px solid var(--borda-suave);border-radius:10px;background:#f8fafc;">
+              <img src="${escaparHtml(qrFunc)}" alt="QR Code do funcionário" width="120" height="120" style="border-radius:8px;border:1px solid var(--borda-suave);" />
+              <div style="flex:1;min-width:220px;">
+                <strong>Seu QR Code / Link de Retorno (${escaparHtml(estado.funcionarioLogado.nome)} • ${escaparHtml(
+                  String(estado.categoriaFuncionario || "profissional").toUpperCase()
+                )})</strong>
+                <p style="margin:4px 0 8px;font-size:13px;color:var(--texto-suave);">Mostre o QR Code ou envie no WhatsApp do cliente para agendamentos futuros.</p>
+                <div style="display:flex;gap:8px;flex-wrap:wrap;">
+                  <a class="btn" href="${escaparHtml(whatsFunc)}" target="_blank" rel="noopener" style="font-size:13px;padding:7px 12px;">Enviar no WhatsApp</a>
+                  <button type="button" class="btn btn-secundario btn-copiar-link" data-link="${escaparHtml(linkFunc)}" style="font-size:13px;padding:7px 12px;">Copiar link</button>
+                </div>
               </div>
             </div>
-          </div>
-        `;
-      })()
-    : "";
+          `;
+        })()
+      : "";
 
   return `
     <section class="card">
       ${cartaoQrFuncionario}
       <div style="display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap;margin-bottom:12px;">
         <h3 style="margin:0;">Planilha de Horários ${
-          ehFuncionario ? `— ${escaparHtml(estado.funcionarioLogado.nome)}` : ""
+          ehProfissionalSozinho ? `— ${escaparHtml(estado.funcionarioLogado.nome)}` : ""
         }</h3>
         <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
           ${
-            !ehFuncionario
+            !ehProfissionalSozinho
               ? `<select id="filtro-prof-agenda" style="width:auto;padding:7px 10px;font-size:13px;">
                    <option value="todos" ${estado.profissionalFiltroAgenda === "todos" ? "selected" : ""}>Todos os profissionais</option>
                    ${estado.todosProfissionais
@@ -1054,15 +999,17 @@ function renderAbaAgenda() {
 }
 
 function renderAbaEquipe() {
-  const pines = obterPinesFuncionarios();
+  const senhas = obterSenhasFuncionarios();
   const planoAtual = obterPlanoAtivo();
+  const liberadoPeloPlano = planoPermiteEquipe();
   const ativosCount = estado.todosProfissionais.filter((p) => p.ativo !== false).length;
-  const limiteAtingido = ativosCount >= planoAtual.maxProfissionais;
+  const limiteAtingido = !liberadoPeloPlano || ativosCount >= planoAtual.maxPessoas;
 
   const lista = estado.todosProfissionais.length
     ? estado.todosProfissionais
         .map((p) => {
-          const pinAtual = pines[p.id] || p.pin || "1234";
+          const senhaAtual = senhas[p.id] || p.senha_acesso || "••••";
+          const categoriaAtual = String(p.categoria || "profissional").toUpperCase();
           const linkProf = construirUrlBaseUnidade(estado.unidade.slug, p.codigo_link || "");
           const qrProf = lerQrEmCache(linkProf);
           const whatsProf = construirLinkWhatsappRetorno({
@@ -1077,9 +1024,9 @@ function renderAbaEquipe() {
               <img src="${escaparHtml(qrProf)}" alt="QR ${escaparHtml(p.nome)}" width="84" height="84" style="border-radius:8px;border:1px solid var(--borda-suave);" />
               <div>
                 <strong>${escaparHtml(p.nome)}</strong>
-                <span style="color:var(--texto-suave);font-size:13px;"> • ${escaparHtml(p.especialidade || "Atendimento")}</span>
+                <span style="color:var(--texto-suave);font-size:13px;"> • Categoria: <strong>${escaparHtml(categoriaAtual)}</strong></span>
                 <div style="font-size:12px;color:var(--texto-suave);margin:4px 0;">
-                  Login/Código: <code>${escaparHtml(p.codigo_link || "-")}</code> • PIN: <code>${escaparHtml(pinAtual)}</code> • Status: <strong>${p.ativo === false ? "Inativo" : "Ativo"}</strong>
+                  Código: <code>${escaparHtml(p.codigo_link || "-")}</code> • Senha definida: <code>${escaparHtml(senhaAtual)}</code> • Status: <strong>${p.ativo === false ? "Inativo" : "Ativo"}</strong>
                 </div>
                 <div style="display:flex;gap:6px;flex-wrap:wrap;margin-top:6px;">
                   <a class="btn" href="${escaparHtml(whatsProf)}" target="_blank" rel="noopener" style="padding:5px 10px;font-size:12px;">Enviar QR/Link no WhatsApp</a>
@@ -1088,8 +1035,8 @@ function renderAbaEquipe() {
               </div>
             </div>
             <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;">
-              <input type="text" class="input-novo-pin" data-id="${escaparHtml(p.id)}" placeholder="Novo PIN" style="width:96px;padding:6px 8px;font-size:13px;" />
-              <button type="button" class="btn btn-secundario btn-salvar-pin" data-id="${escaparHtml(p.id)}" style="padding:6px 10px;font-size:13px;">Salvar PIN</button>
+              <input type="password" class="input-nova-senha" data-id="${escaparHtml(p.id)}" placeholder="Nova senha" style="width:110px;padding:6px 8px;font-size:13px;" />
+              <button type="button" class="btn btn-secundario btn-salvar-senha" data-id="${escaparHtml(p.id)}" style="padding:6px 10px;font-size:13px;">Salvar senha</button>
               <button type="button" class="btn btn-secundario btn-toggle-prof" data-id="${escaparHtml(p.id)}" data-ativo="${p.ativo === false ? "false" : "true"}" style="padding:6px 10px;font-size:13px;">
                 ${p.ativo === false ? "Ativar" : "Desativar"}
               </button>
@@ -1103,42 +1050,47 @@ function renderAbaEquipe() {
   return `
     <section class="card">
       <div style="display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;margin-bottom:8px;">
-        <h3 style="margin:0;">Cadastro de Funcionários, PIN Individual e QR Code de Retorno</h3>
+        <h3 style="margin:0;">Cadastro de Funcionários, Categorias e Senha Individual</h3>
         <span style="font-size:13px;color:var(--texto-suave);">
-          Ativos no plano (${escaparHtml(planoAtual.label)}): <strong>${ativosCount}/${
-            planoAtual.maxProfissionais >= 999 ? "Ilimitado" : planoAtual.maxProfissionais
-          }</strong>
+          Plano (${escaparHtml(planoAtual.label)}): <strong>${ativosCount}/${planoAtual.maxPessoas}</strong>
         </span>
       </div>
       ${
-        limiteAtingido
-          ? `<p style="margin:0 0 12px;padding:8px 12px;border-radius:8px;background:#fef3c7;color:#92400e;font-size:13px;">
-               Limite de profissionais ativos do plano <strong>${escaparHtml(planoAtual.label)}</strong> atingido. Desative um profissional ou atualize a faixa do plano para adicionar mais.
+        !liberadoPeloPlano
+          ? `<p style="margin:0 0 12px;padding:10px 12px;border-radius:8px;background:#fef3c7;color:#92400e;font-size:13px;">
+               O cadastro de funcionários com categorias (Profissional, Caixa) e senha individual está disponível nos planos acima de 2 pessoas (<strong>Até 5 pessoas</strong> ou <strong>Até 12 pessoas</strong>).
+             </p>`
+          : ativosCount >= planoAtual.maxPessoas
+          ? `<p style="margin:0 0 12px;padding:10px 12px;border-radius:8px;background:#fef3c7;color:#92400e;font-size:13px;">
+               Limite de ${planoAtual.maxPessoas} pessoa(s) do plano <strong>${escaparHtml(planoAtual.label)}</strong> atingido.
              </p>`
           : ""
       }
       <form id="form-novo-profissional" class="grid-2" style="margin-bottom:16px;">
         <div>
           <label for="prof-nome">Nome do funcionário</label>
-          <input type="text" id="prof-nome" required placeholder="Ex.: Ana Souza" />
+          <input type="text" id="prof-nome" required placeholder="Ex.: Ana Souza" ${limiteAtingido ? "disabled" : ""} />
         </div>
         <div>
-          <label for="prof-especialidade">Especialidade / função</label>
-          <input type="text" id="prof-especialidade" placeholder="Ex.: Barbeiro / Cabeleireira / Tosador" />
+          <label for="prof-categoria">Categoria do funcionário</label>
+          <select id="prof-categoria" ${limiteAtingido ? "disabled" : ""}>
+            <option value="profissional">Profissional</option>
+            <option value="caixa">Caixa</option>
+          </select>
         </div>
         <div>
-          <label for="prof-codigo">Login / código individual</label>
-          <input type="text" id="prof-codigo" placeholder="Ex.: ana-souza" />
+          <label for="prof-codigo">Código de link (opcional)</label>
+          <input type="text" id="prof-codigo" placeholder="Ex.: ana-souza" ${limiteAtingido ? "disabled" : ""} />
         </div>
         <div>
-          <label for="prof-pin">PIN individual (acesso exclusivo do funcionário)</label>
-          <input type="text" id="prof-pin" required placeholder="Ex.: 1234" value="1234" />
+          <label for="prof-senha">Senha individual de acesso</label>
+          <input type="password" id="prof-senha" required placeholder="Defina a senha individual" ${limiteAtingido ? "disabled" : ""} />
         </div>
         <div style="grid-column:1 / -1;">
-          <button type="submit" class="btn" ${limiteAtingido ? "disabled" : ""}>Cadastrar funcionário e gerar QR/Link</button>
+          <button type="submit" class="btn" ${limiteAtingido ? "disabled" : ""}>Cadastrar funcionário</button>
         </div>
       </form>
-      <h4>Equipe cadastrada e links individuais</h4>
+      <h4>Equipe cadastrada</h4>
       <div>${lista}</div>
     </section>
   `;
@@ -1246,15 +1198,15 @@ function renderAbaEstiloUnico() {
 
   return `
     <section class="card">
-      <h3>Identidade e Paleta de Cores da Unidade (Configuração Única do Titular)</h3>
+      <h3>Identidade e Paleta de Cores da Unidade</h3>
       <p style="color:var(--texto-suave);font-size:14px;">
-        O titular personaliza o nome, as cores e o logo da unidade uma única vez; após salvar, a estilização fica travada e acompanha tanto o sistema quanto o ícone de instalação PWA.
+        Configure o nome, as cores e o logo da unidade. Após salvar, a personalização fica travada.
       </p>
       <div style="display:flex;align-items:center;gap:12px;margin-bottom:14px;">
         <img id="preview-logo-estilo" src="${escaparHtml(previewLogo)}" alt="Prévia do logo" width="56" height="56" style="border-radius:10px;border:1px solid var(--borda-suave);" />
         <div>
           <strong>${escaparHtml(estado.unidade.nome)}</strong>
-          <div style="font-size:13px;color:var(--texto-suave);">Status da trava: <strong>${estado.unidade.cor_travada ? "Travada (já personalizada)" : "Liberada para primeira configuração"}</strong></div>
+          <div style="font-size:13px;color:var(--texto-suave);">Status da trava: <strong>${estado.unidade.cor_travada ? "Travada" : "Liberada"}</strong></div>
         </div>
       </div>
       <form id="form-estilo-titular" class="grid-2">
@@ -1282,7 +1234,7 @@ function renderAbaEstiloUnico() {
           }
           ${
             podeAdm && estado.unidade.cor_travada
-              ? `<button type="button" id="btn-destravar-estilo" class="btn btn-secundario">ADM Master: Destravar estilo</button>`
+              ? `<button type="button" id="btn-destravar-estilo" class="btn btn-secundario">Destravar estilo</button>`
               : ""
           }
         </div>
@@ -1294,44 +1246,29 @@ function renderAbaEstiloUnico() {
 function renderAbaPlanosAdm() {
   if (!temAcessoAdm()) return renderAbaAgenda();
   const planosLista = Object.values(PLANOS_HORACERTA);
-  const assinatura = avaliarSituacaoAssinatura(estado.unidade);
-  const vencIso = assinatura.dataVencimento ? obterDataLocalIso(assinatura.dataVencimento) : "";
+  const planoAtualCodigo = normalizarCodigoPlano(estado.unidade.plano_faixa);
 
   return `
     <section class="card">
-      <h3>Planos, Carência (6 Meses) e Controle de Vencimento / Tolerância (5 Dias)</h3>
+      <h3>Planos e Status da Unidade</h3>
       <p style="color:var(--texto-suave);font-size:14px;margin-bottom:14px;">
-        Unidade atual: <strong>${escaparHtml(estado.unidade.nome)}</strong> (${escaparHtml(estado.unidade.slug)}) • Plano ativo: <strong>${escaparHtml(PLANOS_HORACERTA[estado.unidade.plano_faixa]?.label || "1 a 2 pessoas")}</strong> • Carência: <strong>${Number(estado.unidade.carencia_meses ?? CARENCIA_PADRAO_MESES)} meses</strong> • Tolerância: <strong>${TOLERANCIA_ATRASO_DIAS} dias</strong>.
+        Unidade: <strong>${escaparHtml(estado.unidade.nome)}</strong> (${escaparHtml(estado.unidade.slug)}) • Plano atual: <strong>${escaparHtml(PLANOS_HORACERTA[planoAtualCodigo]?.label || "1 pessoa")}</strong> • Status: <strong>${escaparHtml(String(estado.unidade.status_assinatura || "ativo").toUpperCase())}</strong>.
       </p>
 
       <form id="form-assinatura-adm" class="grid-2" style="margin-bottom:18px;padding:12px;border:1px solid var(--borda-suave);border-radius:10px;background:#f8fafc;">
         <div>
-          <label for="adm-carencia-meses">Carência mínima (meses)</label>
-          <input type="number" id="adm-carencia-meses" min="0" max="36" value="${escaparHtml(String(estado.unidade.carencia_meses ?? CARENCIA_PADRAO_MESES))}" />
-        </div>
-        <div>
-          <label for="adm-data-vencimento">Data de vencimento do ciclo</label>
-          <input type="date" id="adm-data-vencimento" value="${escaparHtml(vencIso)}" />
-        </div>
-        <div>
-          <label for="adm-status-assinatura">Status da assinatura</label>
+          <label for="adm-status-assinatura">Status da unidade</label>
           <select id="adm-status-assinatura">
             <option value="ativo" ${String(estado.unidade.status_assinatura || "ativo") === "ativo" ? "selected" : ""}>Ativo</option>
-            <option value="bloqueado" ${String(estado.unidade.status_assinatura || "") === "bloqueado" ? "selected" : ""}>Bloqueado / Suspenso</option>
+            <option value="bloqueado" ${String(estado.unidade.status_assinatura || "") === "bloqueado" ? "selected" : ""}>Bloqueado</option>
           </select>
         </div>
         <div style="display:flex;align-items:flex-end;">
-          <label style="display:flex;align-items:center;gap:8px;margin-bottom:8px;">
-            <input type="checkbox" id="adm-bloqueio-manual" ${estado.unidade.bloqueado_por_atraso ? "checked" : ""} style="width:auto;" />
-            <span>Forçar bloqueio por atraso</span>
-          </label>
-        </div>
-        <div style="grid-column:1 / -1;">
-          <button type="submit" class="btn">Salvar regras de assinatura e vencimento</button>
+          <button type="submit" class="btn">Salvar status da unidade</button>
         </div>
       </form>
 
-      <div class="grid-3">
+      <div class="grid-2">
         ${planosLista
           .map(
             (plano) => `
@@ -1340,13 +1277,12 @@ function renderAbaPlanosAdm() {
               <div style="font-size:12px;color:var(--cor-primaria);font-weight:700;">${escaparHtml(plano.destaque)}</div>
               <h4 style="margin:4px 0;">${escaparHtml(plano.label)}</h4>
               <div style="font-size:22px;font-weight:700;color:#15803d;">${formatarMoeda(plano.valorMensal)}<span style="font-size:13px;color:var(--texto-suave);font-weight:400;">/mês</span></div>
-              <div style="font-size:13px;color:var(--texto-suave);margin:6px 0;">Carência inicial: <strong>${Number(plano.carenciaMeses ?? CARENCIA_PADRAO_MESES)} meses</strong> • Limite: <strong>${plano.maxProfissionais >= 999 ? "Ilimitado (5+)" : `${plano.maxProfissionais} prof.`}</strong></div>
               <ul style="margin:8px 0 0;padding-left:18px;font-size:13px;color:var(--texto-principal);">
                 ${plano.itens.map((item) => `<li style="margin-bottom:4px;">${escaparHtml(item)}</li>`).join("")}
               </ul>
             </div>
             <button type="button" class="btn btn-definir-plano" data-plano="${escaparHtml(plano.codigo)}" style="width:100%;">
-              ${estado.unidade.plano_faixa === plano.codigo ? "Plano selecionado" : "Aplicar plano na unidade"}
+              ${planoAtualCodigo === plano.codigo ? "Plano selecionado" : "Aplicar plano na unidade"}
             </button>
           </div>
         `
@@ -1418,7 +1354,7 @@ function renderVisaoInterna() {
 
   const podeAdm = temAcessoAdm();
   const planoAtual = obterPlanoAtivo();
-  const assinatura = avaliarSituacaoAssinatura(estado.unidade);
+  const ativa = assinaturaEstaAtiva();
 
   const contagemPorProf = estado.profissionais.map((prof) => {
     const total = estado.agendamentos.filter(
@@ -1428,22 +1364,29 @@ function renderVisaoInterna() {
   });
 
   const podeGerirEquipeEEstilo = estado.nivelAcesso === "titular" || podeAdm;
+  const podeVerFinanceiro =
+    estado.nivelAcesso === "titular" ||
+    podeAdm ||
+    (estado.nivelAcesso === "funcionario" && estado.categoriaFuncionario === "caixa");
 
   let conteudoAba = "";
   if (estado.abaInterna === "agenda") conteudoAba = renderAbaAgenda();
   else if (estado.abaInterna === "equipe" && podeGerirEquipeEEstilo) conteudoAba = renderAbaEquipe();
-  else if (estado.abaInterna === "financeiro" && podeGerirEquipeEEstilo) conteudoAba = renderAbaFinanceiro();
+  else if (estado.abaInterna === "financeiro" && podeVerFinanceiro) conteudoAba = renderAbaFinanceiro();
   else if (estado.abaInterna === "estilo" && podeGerirEquipeEEstilo) conteudoAba = renderAbaEstiloUnico();
   else if (estado.abaInterna === "planos" && podeAdm) conteudoAba = renderAbaPlanosAdm();
   else if (estado.abaInterna === "divulgacao") conteudoAba = renderAbaDivulgacao();
   else if (estado.abaInterna === "insumos") conteudoAba = renderAbaInsumos();
   else conteudoAba = renderAbaAgenda();
 
-  const corBannerAssinatura = assinatura.bloqueada
-    ? { borda: "#b91c1c", texto: "#b91c1c", fundo: "#fef2f2" }
-    : assinatura.emTolerancia
-    ? { borda: "#d97706", texto: "#92400e", fundo: "#fffbeb" }
-    : { borda: "#15803d", texto: "#166534", fundo: "#f0fdf4" };
+  const corBanner = ativa
+    ? { borda: "#15803d", texto: "#166534", fundo: "#f0fdf4", msg: "Unidade ativa e operacional." }
+    : { borda: "#b91c1c", texto: "#b91c1c", fundo: "#fef2f2", msg: "Assinatura inativa / bloqueada." };
+
+  const rotuloPerfil =
+    estado.nivelAcesso === "funcionario"
+      ? `${String(estado.categoriaFuncionario || "PROFISSIONAL").toUpperCase()}`
+      : estado.nivelAcesso.toUpperCase();
 
   root.innerHTML = `
     ${
@@ -1456,15 +1399,15 @@ function renderVisaoInterna() {
         ? `<section class="card" style="border-color:#15803d;color:#15803d;">${escaparHtml(estado.avisoSistema)}</section>`
         : ""
     }
-    <section class="card" style="border-color:${corBannerAssinatura.borda};background:${corBannerAssinatura.fundo};color:${corBannerAssinatura.texto};">
-      <strong>Assinatura e Carência:</strong> ${escaparHtml(assinatura.mensagem)}
+    <section class="card" style="border-color:${corBanner.borda};background:${corBanner.fundo};color:${corBanner.texto};">
+      <strong>Status da Unidade:</strong> ${escaparHtml(corBanner.msg)}
     </section>
     <section class="card">
       <div style="display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;">
         <div>
           <h2 style="margin:0;">Painel Interno — ${escaparHtml(estado.unidade.nome)}</h2>
           <p style="color:var(--texto-suave);margin:4px 0 0;font-size:14px;">
-            Perfil: <strong>${escaparHtml(estado.nivelAcesso.toUpperCase())}</strong> (${escaparHtml(estado.usuarioAutenticado)}) • Plano: <strong>${escaparHtml(planoAtual.label)}</strong> (${formatarMoeda(planoAtual.valorMensal)}/mês) • Carência: <strong>${Number(estado.unidade.carencia_meses ?? CARENCIA_PADRAO_MESES)} meses</strong>
+            Perfil: <strong>${escaparHtml(rotuloPerfil)}</strong> (${escaparHtml(estado.usuarioAutenticado)}) • Plano: <strong>${escaparHtml(planoAtual.label)}</strong> (${formatarMoeda(planoAtual.valorMensal)}/mês)
           </p>
         </div>
         <button type="button" id="btn-sair-painel" class="btn btn-secundario">Sair do painel</button>
@@ -1474,14 +1417,22 @@ function renderVisaoInterna() {
         <button type="button" class="btn ${estado.abaInterna === "agenda" ? "" : "btn-secundario"} btn-aba" data-aba="agenda">Planilha de horários</button>
         ${
           podeGerirEquipeEEstilo
-            ? `<button type="button" class="btn ${estado.abaInterna === "equipe" ? "" : "btn-secundario"} btn-aba" data-aba="equipe">Funcionários / PIN / QR</button>
-               <button type="button" class="btn ${estado.abaInterna === "financeiro" ? "" : "btn-secundario"} btn-aba" data-aba="financeiro">Financeiro e caixa</button>
-               <button type="button" class="btn ${estado.abaInterna === "estilo" ? "" : "btn-secundario"} btn-aba" data-aba="estilo">Cores e logo</button>`
+            ? `<button type="button" class="btn ${estado.abaInterna === "equipe" ? "" : "btn-secundario"} btn-aba" data-aba="equipe">Equipe e senhas</button>`
+            : ""
+        }
+        ${
+          podeVerFinanceiro
+            ? `<button type="button" class="btn ${estado.abaInterna === "financeiro" ? "" : "btn-secundario"} btn-aba" data-aba="financeiro">Financeiro e caixa</button>`
+            : ""
+        }
+        ${
+          podeGerirEquipeEEstilo
+            ? `<button type="button" class="btn ${estado.abaInterna === "estilo" ? "" : "btn-secundario"} btn-aba" data-aba="estilo">Cores e logo</button>`
             : ""
         }
         ${
           podeAdm
-            ? `<button type="button" class="btn ${estado.abaInterna === "planos" ? "" : "btn-secundario"} btn-aba" data-aba="planos">Planos ADM</button>`
+            ? `<button type="button" class="btn ${estado.abaInterna === "planos" ? "" : "btn-secundario"} btn-aba" data-aba="planos">Planos</button>`
             : ""
         }
         <button type="button" class="btn ${estado.abaInterna === "divulgacao" ? "" : "btn-secundario"} btn-aba" data-aba="divulgacao">Divulgação direta</button>
@@ -1507,6 +1458,7 @@ function renderVisaoInterna() {
 
   document.getElementById("btn-sair-painel").addEventListener("click", () => {
     estado.nivelAcesso = "visitante";
+    estado.categoriaFuncionario = "";
     estado.usuarioAutenticado = "";
     estado.funcionarioLogado = null;
     estado.profissionalFiltroAgenda = "todos";
@@ -1588,7 +1540,7 @@ function renderVisaoInterna() {
 
   document.querySelectorAll(".btn-status-ag").forEach((btn) => {
     btn.addEventListener("click", async () => {
-      if (!exigirAssinaturaLiberada()) return;
+      if (!exigirAssinaturaAtiva()) return;
       const id = btn.dataset.id;
       const novoStatus = btn.dataset.status;
       try {
@@ -1609,19 +1561,32 @@ function renderVisaoInterna() {
   if (formProf) {
     formProf.addEventListener("submit", async (e) => {
       e.preventDefault();
-      if (!exigirAssinaturaLiberada()) return;
+      if (!exigirAssinaturaAtiva()) return;
 
       const planoAtual = obterPlanoAtivo();
+      if (!planoPermiteEquipe()) {
+        estado.avisoSistema =
+          "Cadastro de funcionários e categorias exige plano acima de 2 pessoas (Até 5 ou Até 12 pessoas).";
+        render();
+        return;
+      }
+
       const ativosCount = estado.todosProfissionais.filter((p) => p.ativo !== false).length;
-      if (ativosCount >= planoAtual.maxProfissionais) {
-        estado.avisoSistema = `Limite do plano ${planoAtual.label} (${planoAtual.maxProfissionais} ativos) atingido.`;
+      if (ativosCount >= planoAtual.maxPessoas) {
+        estado.avisoSistema = `Limite do plano ${planoAtual.label} (${planoAtual.maxPessoas} ativos) atingido.`;
         render();
         return;
       }
 
       const nome = document.getElementById("prof-nome").value.trim();
-      const especialidade = document.getElementById("prof-especialidade").value.trim();
-      const pin = document.getElementById("prof-pin").value.trim() || "1234";
+      const categoria = document.getElementById("prof-categoria").value || "profissional";
+      const senha = document.getElementById("prof-senha").value.trim();
+      if (!senha) {
+        estado.avisoSistema = "Defina uma senha individual para o funcionário.";
+        render();
+        return;
+      }
+
       const codigoLink =
         document.getElementById("prof-codigo").value.trim() ||
         nome
@@ -1634,12 +1599,14 @@ function renderVisaoInterna() {
       try {
         const criado = await inserirProfissionalUnidade(estado.unidade.id, {
           nome,
-          especialidade: especialidade || null,
+          categoria,
+          especialidade: categoria === "caixa" ? "Caixa" : "Atendimento",
           codigo_link: codigoLink,
+          senha_acesso: senha,
           ativo: true
         });
-        if (criado?.id) salvarPinFuncionario(criado.id, pin);
-        estado.avisoSistema = `Funcionário "${nome}" cadastrado com PIN "${pin}" e link/QR individual.`;
+        if (criado?.id) salvarSenhaFuncionario(criado.id, senha);
+        estado.avisoSistema = `Funcionário "${nome}" (${categoria}) cadastrado com senha individual.`;
         [estado.profissionais, estado.todosProfissionais] = await Promise.all([
           listarProfissionaisUnidade(estado.unidade.id, true),
           listarProfissionaisUnidade(estado.unidade.id, false)
@@ -1652,33 +1619,39 @@ function renderVisaoInterna() {
     });
   }
 
-  document.querySelectorAll(".btn-salvar-pin").forEach((btn) => {
+  document.querySelectorAll(".btn-salvar-senha").forEach((btn) => {
     btn.addEventListener("click", () => {
-      if (!exigirAssinaturaLiberada()) return;
+      if (!exigirAssinaturaAtiva()) return;
       const id = btn.dataset.id;
-      const inputPin = document.querySelector(`.input-novo-pin[data-id="${id}"]`);
-      const novoPin = (inputPin?.value || "").trim();
-      if (!novoPin) {
-        estado.avisoSistema = "Digite um PIN antes de salvar.";
+      const inputSenha = document.querySelector(`.input-nova-senha[data-id="${id}"]`);
+      const novaSenha = (inputSenha?.value || "").trim();
+      if (!novaSenha) {
+        estado.avisoSistema = "Digite uma nova senha antes de salvar.";
         render();
         return;
       }
-      salvarPinFuncionario(id, novoPin);
-      estado.avisoSistema = `PIN atualizado para "${novoPin}".`;
+      salvarSenhaFuncionario(id, novaSenha);
+      estado.avisoSistema = "Senha individual atualizada.";
       render();
     });
   });
 
   document.querySelectorAll(".btn-toggle-prof").forEach((btn) => {
     btn.addEventListener("click", async () => {
-      if (!exigirAssinaturaLiberada()) return;
+      if (!exigirAssinaturaAtiva()) return;
       const id = btn.dataset.id;
       const ativoAtual = btn.dataset.ativo === "true";
       if (!ativoAtual) {
         const planoAtual = obterPlanoAtivo();
+        if (!planoPermiteEquipe()) {
+          estado.avisoSistema =
+            "Ativação de equipe exige plano acima de 2 pessoas (Até 5 ou Até 12 pessoas).";
+          render();
+          return;
+        }
         const ativosCount = estado.todosProfissionais.filter((p) => p.ativo !== false).length;
-        if (ativosCount >= planoAtual.maxProfissionais) {
-          estado.avisoSistema = `Limite do plano ${planoAtual.label} (${planoAtual.maxProfissionais} ativos) atingido para reativar.`;
+        if (ativosCount >= planoAtual.maxPessoas) {
+          estado.avisoSistema = `Limite do plano ${planoAtual.label} (${planoAtual.maxPessoas} ativos) atingido.`;
           render();
           return;
         }
@@ -1716,7 +1689,7 @@ function renderVisaoInterna() {
   const btnFecharCaixa = document.getElementById("btn-fechar-caixa");
   if (btnFecharCaixa) {
     btnFecharCaixa.addEventListener("click", async () => {
-      if (!exigirAssinaturaLiberada()) return;
+      if (!exigirAssinaturaAtiva()) return;
 
       const ativosDia = estado.agendamentos.filter((a) => a.status_interno !== "cancelado");
       const totalDiaPrevisto = ativosDia.reduce((acc, a) => acc + Number(a.valor_total || 0), 0);
@@ -1724,19 +1697,21 @@ function renderVisaoInterna() {
         .filter((a) => a.status_interno === "concluido")
         .reduce((acc, a) => acc + Number(a.valor_total || 0), 0);
 
+      const idEvento = `hc-cx-${estado.unidade.id}-${estado.dataFiltroAgenda}`;
       const registro = {
         data_referencia: estado.dataFiltroAgenda,
         valor_concluido: totalDiaConcluido,
         valor_previsto: totalDiaPrevisto,
         total_atendimentos: ativosDia.length,
         responsavel: estado.usuarioAutenticado || estado.nivelAcesso.toUpperCase(),
+        id_evento: idEvento,
         criado_em: new Date().toISOString()
       };
 
       const salvoBanco = await registrarFechamentoCaixaUnidade(estado.unidade.id, registro);
       const listaAtualizada = salvarFechamentoLocal(salvoBanco || registro);
       estado.fechamentosCaixa = salvoBanco
-        ? [salvoBanco, ...listaAtualizada.filter((x) => x.criado_em !== salvoBanco.criado_em)]
+        ? [salvoBanco, ...listaAtualizada.filter((x) => x.id_evento !== salvoBanco.id_evento)]
         : listaAtualizada;
 
       estado.avisoSistema = `Fechamento de caixa registrado para ${estado.dataFiltroAgenda}: ${formatarMoeda(totalDiaConcluido)}.`;
@@ -1760,7 +1735,7 @@ function renderVisaoInterna() {
 
     formEstilo.addEventListener("submit", async (e) => {
       e.preventDefault();
-      if (!exigirAssinaturaLiberada()) return;
+      if (!exigirAssinaturaAtiva()) return;
 
       const nome = document.getElementById("estilo-nome").value.trim();
       const emailTitular = document.getElementById("estilo-email").value.trim();
@@ -1803,7 +1778,7 @@ function renderVisaoInterna() {
           ...estado.unidade,
           ...atualizada
         };
-        estado.avisoSistema = "Estilo destravado pelo ADM Master para nova personalização.";
+        estado.avisoSistema = "Estilo destravado para nova personalização.";
       } catch (err) {
         estado.avisoSistema = `Erro ao destravar estilo: ${err.message}`;
       }
@@ -1817,32 +1792,20 @@ function renderVisaoInterna() {
       e.preventDefault();
       if (!temAcessoAdm()) return;
 
-      const carenciaMeses = Math.max(
-        0,
-        parseInt(document.getElementById("adm-carencia-meses")?.value || String(CARENCIA_PADRAO_MESES), 10)
-      );
-      const dataVencimento = (document.getElementById("adm-data-vencimento")?.value || "").trim() || null;
       const statusAssinatura = document.getElementById("adm-status-assinatura")?.value || "ativo";
-      const bloqueadoPorAtraso = Boolean(document.getElementById("adm-bloqueio-manual")?.checked);
 
       try {
         const atualizada = await atualizarEstilizacaoUnidade(estado.unidade.id, {
-          carencia_meses: carenciaMeses,
-          data_vencimento: dataVencimento,
-          status_assinatura: statusAssinatura,
-          bloqueado_por_atraso: bloqueadoPorAtraso
+          status_assinatura: statusAssinatura
         });
         estado.unidade = {
           ...estado.unidade,
           ...(atualizada || {}),
-          carencia_meses: carenciaMeses,
-          data_vencimento: dataVencimento,
-          status_assinatura: statusAssinatura,
-          bloqueado_por_atraso: bloqueadoPorAtraso
+          status_assinatura: statusAssinatura
         };
-        estado.avisoSistema = `Regras de assinatura atualizadas (Carência: ${carenciaMeses} meses • Tolerância: ${TOLERANCIA_ATRASO_DIAS} dias).`;
+        estado.avisoSistema = `Status da unidade atualizado para "${statusAssinatura}".`;
       } catch (err) {
-        estado.avisoSistema = `Erro ao salvar regras de assinatura: ${err.message}`;
+        estado.avisoSistema = `Erro ao salvar status: ${err.message}`;
       }
       render();
     });
@@ -1854,22 +1817,21 @@ function renderVisaoInterna() {
       const codigoPlano = btn.dataset.plano;
       const planoObj = PLANOS_HORACERTA[codigoPlano];
       if (!planoObj) return;
-      const carenciaAplicada = Number(planoObj.carenciaMeses ?? CARENCIA_PADRAO_MESES) || CARENCIA_PADRAO_MESES;
 
       try {
         const atualizada = await atualizarEstilizacaoUnidade(estado.unidade.id, {
           plano_faixa: planoObj.codigo,
-          valor_mensal: planoObj.valorMensal,
-          carencia_meses: carenciaAplicada
+          max_pessoas: planoObj.maxPessoas,
+          valor_mensal: planoObj.valorMensal
         });
         estado.unidade = {
           ...estado.unidade,
           ...(atualizada || {}),
           plano_faixa: planoObj.codigo,
-          valor_mensal: planoObj.valorMensal,
-          carencia_meses: carenciaAplicada
+          max_pessoas: planoObj.maxPessoas,
+          valor_mensal: planoObj.valorMensal
         };
-        estado.avisoSistema = `Plano "${planoObj.label}" (${formatarMoeda(planoObj.valorMensal)}/mês • Carência: ${carenciaAplicada} meses) aplicado à unidade.`;
+        estado.avisoSistema = `Plano "${planoObj.label}" (${formatarMoeda(planoObj.valorMensal)}/mês) aplicado à unidade.`;
       } catch (err) {
         estado.avisoSistema = `Erro ao atualizar plano: ${err.message}`;
       }
@@ -1879,7 +1841,7 @@ function renderVisaoInterna() {
 
   document.querySelectorAll(".btn-baixar-insumo").forEach((btn) => {
     btn.addEventListener("click", async () => {
-      if (!exigirAssinaturaLiberada()) return;
+      if (!exigirAssinaturaAtiva()) return;
       const id = btn.dataset.id;
       const atual = Number(btn.dataset.qtd);
       if (atual <= 0) return;
