@@ -1,30 +1,43 @@
 export function calcularTotaisServicos(servicosSelecionados = []) {
-  const duracaoTotalMinutos = servicosSelecionados.reduce(
-    (acc, item) => acc + Number(item.duracao_minutos || 0),
-    0
-  );
-  const valorTotal = servicosSelecionados.reduce(
-    (acc, item) => acc + Number(item.valor || 0),
-    0
-  );
-  const resumo = servicosSelecionados.map((item) => item.nome).join(", ");
+  const lista = Array.isArray(servicosSelecionados) ? servicosSelecionados : [];
+  const duracaoTotalMinutos = lista.reduce((acc, item) => {
+    const dur = Number(item?.duracao_minutos);
+    return acc + (Number.isFinite(dur) && dur > 0 ? dur : 0);
+  }, 0);
+  const valorTotal = lista.reduce((acc, item) => {
+    const val = Number(item?.valor);
+    return acc + (Number.isFinite(val) && val >= 0 ? val : 0);
+  }, 0);
+  const resumo = lista
+    .map((item) => String(item?.nome || "").trim())
+    .filter(Boolean)
+    .join(", ");
 
   return {
     duracaoTotalMinutos,
-    valorTotal,
+    valorTotal: Number(valorTotal.toFixed(2)),
     resumo
   };
 }
 
 export function obterDataLocalIso(dataRef = new Date()) {
-  const d = new Date(dataRef.getTime() - dataRef.getTimezoneOffset() * 60000);
+  const base = dataRef instanceof Date ? dataRef : new Date(dataRef);
+  const valida = Number.isNaN(base.getTime()) ? new Date() : base;
+  const d = new Date(valida.getTime() - valida.getTimezoneOffset() * 60000);
   return d.toISOString().slice(0, 10);
 }
 
 export function criarDataLocalComHora(dataIso, horaStr = "08:00") {
-  const [ano, mes, dia] = String(dataIso).split("-").map(Number);
-  const [hh, mm] = String(horaStr).split(":").map(Number);
-  return new Date(ano, (mes || 1) - 1, dia || 1, hh || 0, mm || 0, 0, 0);
+  const partesData = String(dataIso || "").split("-").map(Number);
+  const ano = Number.isFinite(partesData[0]) && partesData[0] > 1900 ? partesData[0] : new Date().getFullYear();
+  const mes = Number.isFinite(partesData[1]) && partesData[1] >= 1 && partesData[1] <= 12 ? partesData[1] : 1;
+  const dia = Number.isFinite(partesData[2]) && partesData[2] >= 1 && partesData[2] <= 31 ? partesData[2] : 1;
+
+  const partesHora = String(horaStr || "08:00").split(":").map(Number);
+  const hh = Number.isFinite(partesHora[0]) && partesHora[0] >= 0 && partesHora[0] <= 23 ? partesHora[0] : 8;
+  const mm = Number.isFinite(partesHora[1]) && partesHora[1] >= 0 && partesHora[1] <= 59 ? partesHora[1] : 0;
+
+  return new Date(ano, mes - 1, dia, hh, mm, 0, 0);
 }
 
 export function obterLimitesDiaIso(dataIso) {
@@ -39,10 +52,15 @@ export function obterLimitesDiaIso(dataIso) {
 }
 
 export function obterLimitesMesIso(anoMes) {
-  const [ano, mes] = String(anoMes).split("-").map(Number);
+  const partes = String(anoMes || "").split("-").map(Number);
+  const hoje = new Date();
+  const ano = Number.isFinite(partes[0]) && partes[0] > 1900 ? partes[0] : hoje.getFullYear();
+  const mes = Number.isFinite(partes[1]) && partes[1] >= 1 && partes[1] <= 12 ? partes[1] : hoje.getMonth() + 1;
+
   const ultimoDia = new Date(ano, mes, 0).getDate();
   const dataInicial = `${ano}-${String(mes).padStart(2, "0")}-01`;
   const dataFinal = `${ano}-${String(mes).padStart(2, "0")}-${String(ultimoDia).padStart(2, "0")}`;
+
   return {
     inicioIso: criarDataLocalComHora(dataInicial, "00:00").toISOString(),
     fimIso: new Date(criarDataLocalComHora(dataFinal, "23:59").getTime() + 59999).toISOString()
@@ -51,12 +69,21 @@ export function obterLimitesMesIso(anoMes) {
 
 export function gerarBlocos30Min(dataIso, horaInicio = 8, horaFim = 20) {
   const blocos = [];
-  for (let h = horaInicio; h < horaFim; h++) {
+  const hIni = Math.max(0, Math.min(23, Number(horaInicio) || 8));
+  const hFim = Math.max(hIni + 1, Math.min(24, Number(horaFim) || 20));
+  const hojeIso = obterDataLocalIso(new Date());
+  const ehHoje = String(dataIso || "").trim() === hojeIso;
+  const agoraMs = Date.now();
+
+  for (let h = hIni; h < hFim; h++) {
     for (const min of [0, 30]) {
       const hh = String(h).padStart(2, "0");
       const mm = String(min).padStart(2, "0");
       const horaFormatada = `${hh}:${mm}`;
       const dataLocal = criarDataLocalComHora(dataIso, horaFormatada);
+      if (ehHoje && dataLocal.getTime() < agoraMs) {
+        continue;
+      }
       blocos.push({
         hora: horaFormatada,
         iso: dataLocal.toISOString()
@@ -68,15 +95,24 @@ export function gerarBlocos30Min(dataIso, horaInicio = 8, horaFim = 20) {
 
 export function horarioOcupado(inicioIso, duracaoMinutos, agendamentosExistentes = []) {
   const novoInicio = new Date(inicioIso).getTime();
-  const novoFim = novoInicio + Number(duracaoMinutos || 30) * 60000;
+  if (Number.isNaN(novoInicio)) return true;
 
-  return agendamentosExistentes.some((ag) => {
-    if (!ag.data_hora_inicio || ag.status_interno === "cancelado") return false;
+  const durLimpa = Number(duracaoMinutos);
+  const duracaoEfetiva = Number.isFinite(durLimpa) && durLimpa > 0 ? durLimpa : 30;
+  const novoFim = novoInicio + duracaoEfetiva * 60000;
+  const lista = Array.isArray(agendamentosExistentes) ? agendamentosExistentes : [];
+
+  return lista.some((ag) => {
+    if (!ag?.data_hora_inicio || ag.status_interno === "cancelado") return false;
     const ini = new Date(ag.data_hora_inicio).getTime();
+    if (Number.isNaN(ini)) return false;
+
+    const durAg = Number(ag.duracao_total_minutos);
     const fim = ag.data_hora_fim
       ? new Date(ag.data_hora_fim).getTime()
-      : ini + Number(ag.duracao_total_minutos || 30) * 60000;
+      : ini + (Number.isFinite(durAg) && durAg > 0 ? durAg : 30) * 60000;
 
+    if (Number.isNaN(fim)) return false;
     return novoInicio < fim && novoFim > ini;
   });
 }
