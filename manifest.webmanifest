@@ -1,22 +1,22 @@
 {
   "name": "HoraCerta Gestão",
   "short_name": "HoraCerta",
-  "start_url": "./?unidade=demo-unidade",
+  "start_url": "./?unidade=demo-divulgacao",
   "scope": "./",
   "display": "standalone",
   "background_color": "#f8fafc",
   "theme_color": "#0f4c5c",
   "icons": [
     {
-      "src": "data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='192' height='192' viewBox='0 0 160 160'%3E%3Crect width='160' height='160' rx='32' fill='%230f4c5c'/%3E%3Ccircle cx='126' cy='34' r='18' fill='%2315803d'/%3E%3Ctext x='80' y='96' text-anchor='middle' fill='%23ffffff' font-family='sans-serif' font-size='54' font-weight='700'%3EHC%3C/text%3E%3C/svg%3E",
+      "src": "./icon-192.png",
       "sizes": "192x192",
-      "type": "image/svg+xml",
+      "type": "image/png",
       "purpose": "any"
     },
     {
-      "src": "data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='512' height='512' viewBox='0 0 160 160'%3E%3Crect width='160' height='160' rx='32' fill='%230f4c5c'/%3E%3Ccircle cx='126' cy='34' r='18' fill='%2315803d'/%3E%3Ctext x='80' y='96' text-anchor='middle' fill='%23ffffff' font-family='sans-serif' font-size='54' font-weight='700'%3EHC%3C/text%3E%3C/svg%3E",
+      "src": "./icon-512.png",
       "sizes": "512x512",
-      "type": "image/svg+xml",
+      "type": "image/png",
       "purpose": "any"
     }
   ]
