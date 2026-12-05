@@ -1,4 +1,4 @@
-const CACHE_NAME = "horacerta-v7";
+const CACHE_NAME = "horacerta-v8";
 const ASSETS_ESTATICOS = [
   "./",
   "./index.html",
@@ -39,6 +39,21 @@ self.addEventListener("fetch", (event) => {
     url.pathname.startsWith("/realtime/") ||
     url.pathname.startsWith("/storage/")
   ) {
+    return;
+  }
+
+  if (event.request.mode === "navigate" && url.origin === self.location.origin) {
+    event.respondWith(
+      fetch(event.request)
+        .then((resposta) => {
+          if (resposta && resposta.ok) {
+            const clone = resposta.clone();
+            caches.open(CACHE_NAME).then((cache) => cache.put("./index.html", clone)).catch(() => {});
+          }
+          return resposta;
+        })
+        .catch(() => caches.match("./index.html").then((cached) => cached || caches.match("./")))
+    );
     return;
   }
 
