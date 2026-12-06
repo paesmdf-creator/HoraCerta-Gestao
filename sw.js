@@ -1,7 +1,7 @@
-const CACHE_NAME = "horacerta-gestao-v1";
+const CACHE_NAME = "horacerta-gestao-v2";
 const ASSETS = [
-  "./",
   "./index.html",
+  "./manifest.webmanifest",
   "./src/app.js",
   "./src/config/supabase.js",
   "./src/services/horacertaService.js",
@@ -30,6 +30,13 @@ self.addEventListener("fetch", (event) => {
   if (event.request.method !== "GET") return;
   const url = new URL(event.request.url);
   if (url.hostname.includes("supabase.co")) return;
+
+  if (url.pathname.endsWith(".webmanifest") || url.pathname.endsWith(".json")) {
+    event.respondWith(
+      fetch(event.request).catch(() => caches.match(event.request))
+    );
+    return;
+  }
 
   event.respondWith(
     fetch(event.request)
