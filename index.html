@@ -124,29 +124,7 @@
         }
       }
     }
-
-    const candidatos = ["./src/app.js", "./scr/app.js", "./app.js"];
-    let carregou = false;
-
-    for (const caminho of candidatos) {
-      try {
-        const resp = await fetch(`${caminho}?v=${Date.now()}`, { cache: "no-store" });
-        if (!resp.ok) continue;
-        await import(`${caminho}?v=${Date.now()}`);
-        carregou = true;
-        break;
-      } catch {
-        // Próximo caminho candidato
-      }
-    }
-
-    if (!carregou) {
-      const root = document.getElementById("app-root");
-      if (root) {
-        root.innerHTML =
-          '<section class="card" style="border-color:#b91c1c;color:#b91c1c;"><strong>Erro de caminho:</strong> não foi possível carregar <code>app.js</code> em <code>./src/app.js</code>, <code>./scr/app.js</code> nem <code>./app.js</code>.</section>';
-      }
-    }
+    await import(`./src/app.js?v=${Date.now()}`);
   </script>
 </body>
 </html>
