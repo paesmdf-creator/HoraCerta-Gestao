@@ -1,192 +1,81 @@
-const COR_HEX_REGEX = /^#[0-9a-fA-F]{3,8}$/;
-let moduloQrCache = null;
-
-function sanitizarCorHex(cor, fallback = "#0f172a") {
-  const valor = String(cor || "").trim();
-  return COR_HEX_REGEX.test(valor) ? valor : fallback;
-}
-
-function sanitizarUrlExterna(url, fallback) {
-  const bruto = String(url || "").trim();
-  if (!bruto) return fallback;
-  try {
-    const parsed = new URL(bruto);
-    if (parsed.protocol === "https:" || parsed.protocol === "http:") {
-      return parsed.toString();
-    }
-    return fallback;
-  } catch {
-    return fallback;
-  }
-}
-
-async function carregarModuloQrOficial() {
-  if (moduloQrCache) return moduloQrCache;
-  try {
-    const mod = await import("https://esm.sh/qrcode@1");
-    moduloQrCache = mod?.default || mod || null;
-    return moduloQrCache;
-  } catch {
-    return null;
-  }
-}
-
-export function construirUrlBaseUnidade(slugUnidade, codigoAtendente = "") {
-  const base = window.location.href.split("?")[0];
+export function construirUrlBaseUnidade(slug, codigoAtendente = "") {
+  const base = `${window.location.origin}${window.location.pathname}`;
   const url = new URL(base);
-  const slugLimpo =
-    String(slugUnidade || "demo-divulgacao").trim().toLowerCase() || "demo-divulgacao";
-  url.searchParams.set("unidade", slugLimpo);
-  if (codigoAtendente) {
-    url.searchParams.set("atendente", String(codigoAtendente).trim());
-  }
+  if (slug) url.searchParams.set("unidade", String(slug).trim().toLowerCase());
+  if (codigoAtendente) url.searchParams.set("atendente", String(codigoAtendente).trim());
   return url.toString();
 }
 
-export function normalizarTelefoneWhatsapp(telefone) {
-  const digitos = String(telefone || "").replace(/\D/g, "").slice(0, 15);
-  if (!digitos) return "";
-  if (digitos.startsWith("55") && digitos.length >= 12) return digitos;
-  if (digitos.length === 10 || digitos.length === 11) return `55${digitos}`;
-  return digitos;
-}
-
 export function construirLinkWhatsappRetorno({
-  nomeUnidade,
+  nomeUnidade = "HoraCerta Gestão",
   nomeProfissional = "",
   telefoneCliente = "",
-  linkAgendamento
+  linkAgendamento = ""
 }) {
-  const unidadeTexto = String(nomeUnidade || "HoraCerta Gestão").trim();
-  const assinatura = nomeProfissional ? ` com ${String(nomeProfissional).trim()}` : "";
-  const linkSeguro = sanitizarUrlExterna(
-    linkAgendamento,
-    construirUrlBaseUnidade("demo-divulgacao")
-  );
-  const texto = encodeURIComponent(
-    `Olá! Aqui é da ${unidadeTexto}. Salve este contato para agendar seu próximo horário${assinatura} direto no sistema: ${linkSeguro}`
-  );
-  const foneNormalizado = normalizarTelefoneWhatsapp(telefoneCliente);
-  return foneNormalizado
-    ? `https://wa.me/${foneNormalizado}?text=${texto}`
-    : `https://wa.me/?text=${texto}`;
+  const alvo = nomeProfissional
+    ? `${nomeUnidade} (${nomeProfissional})`
+    : nomeUnidade;
+  const texto = `Olá! Aqui está o link direto para agendar na ${alvo}: ${linkAgendamento}`;
+  const digits = String(telefoneCliente || "").replace(/\D+/g, "");
+  const foneParam = digits.length >= 10 ? `phone=${digits}&` : "";
+  return `https://api.whatsapp.com/send?${foneParam}text=${encodeURIComponent(texto)}`;
 }
 
-export function gerarQrFallbackSvg(texto, tamanho = 156, cor = "#0f172a") {
-  const conteudo = String(texto || "");
-  const dim = Math.max(64, Math.min(512, Number(tamanho) || 156));
-  const corSegura = sanitizarCorHex(cor, "#0f172a");
-  const size = 25;
-  const grid = Array.from({ length: size }, () => Array(size).fill(false));
-
-  const desenharFinder = (top, left) => {
-    for (let r = 0; r < 7; r++) {
-      for (let c = 0; c < 7; c++) {
-        const borda = r === 0 || r === 6 || c === 0 || c === 6;
-        const miolo = r >= 2 && r <= 4 && c >= 2 && c <= 4;
-        if (borda || miolo) {
-          grid[top + r][left + c] = true;
-        }
-      }
-    }
-  };
-
-  desenharFinder(0, 0);
-  desenharFinder(0, size - 7);
-  desenharFinder(size - 7, 0);
-
-  for (let i = 8; i < size - 8; i++) {
-    grid[6][i] = i % 2 === 0;
-    grid[i][6] = i % 2 === 0;
-  }
-
-  const bytes = [];
-  let soma = 0;
-  for (let i = 0; i < conteudo.length; i++) {
-    const code = conteudo.charCodeAt(i) & 0xff;
-    bytes.push(code);
-    soma = (soma + code * (i + 1)) & 0xff;
-  }
-  bytes.push(conteudo.length & 0xff, soma);
-
-  const reservado = (r, c) =>
-    (r < 8 && c < 8) ||
-    (r < 8 && c >= size - 8) ||
-    (r >= size - 8 && c < 8) ||
-    r === 6 ||
-    c === 6;
-
-  let bitIndex = 0;
-  for (let r = 0; r < size; r++) {
-    for (let c = 0; c < size; c++) {
-      if (reservado(r, c)) continue;
-      const byteAtual = bytes[Math.floor(bitIndex / 8) % bytes.length];
-      const bit = (byteAtual >> (7 - (bitIndex % 8))) & 1;
-      grid[r][c] = bit === 1;
-      bitIndex++;
-    }
-  }
-
-  let rects = "";
-  for (let r = 0; r < size; r++) {
-    for (let c = 0; c < size; c++) {
-      if (grid[r][c]) {
-        rects += `<rect x="${c + 2}" y="${r + 2}" width="1" height="1" fill="${corSegura}" />`;
-      }
-    }
-  }
-
-  const total = size + 4;
-  return `data:image/svg+xml;utf8,${encodeURIComponent(
-    `<svg xmlns="http://www.w3.org/2000/svg" width="${dim}" height="${dim}" viewBox="0 0 ${total} ${total}"><rect width="${total}" height="${total}" rx="2" fill="#ffffff"/>${rects}</svg>`
-  )}`;
-}
-
-export async function gerarQrCodeDataUrl(texto, tamanho = 156, corEscura = "#0f172a") {
-  const corSegura = sanitizarCorHex(corEscura, "#0f172a");
-  const dim = Math.max(64, Math.min(512, Number(tamanho) || 156));
-  const qrLib = await carregarModuloQrOficial();
-  if (qrLib && typeof qrLib.toString === "function") {
-    try {
-      const svgString = await qrLib.toString(String(texto || ""), {
-        type: "svg",
-        width: dim,
-        margin: 2,
-        color: {
-          dark: corSegura,
-          light: "#ffffff"
-        }
-      });
-      return `data:image/svg+xml;utf8,${encodeURIComponent(svgString)}`;
-    } catch {
-      // Continua para o fallback determinístico
-    }
-  }
-  return gerarQrFallbackSvg(texto, dim, corSegura);
-}
-
-export function construirLinksDivulgacao(unidade = {}, linkAgendamento) {
-  const nomeUnidade = String(unidade.nome || "HoraCerta Gestão").trim();
-  const linkSeguro = sanitizarUrlExterna(
-    linkAgendamento,
-    construirUrlBaseUnidade("demo-divulgacao")
-  );
-  const texto = encodeURIComponent(
-    `Agende seu horário na ${nomeUnidade} pelo link: ${linkSeguro}`
-  );
-
-  const foneUnidade = normalizarTelefoneWhatsapp(unidade.telefone_whatsapp);
-  const whatsapp = foneUnidade
-    ? `https://wa.me/${foneUnidade}?text=${texto}`
-    : `https://wa.me/?text=${texto}`;
-
-  const instagram = sanitizarUrlExterna(unidade.instagram_url, "https://www.instagram.com/");
-  const facebook = sanitizarUrlExterna(unidade.facebook_url, "https://www.facebook.com/");
-
+export function construirLinksDivulgacao(unidade = {}, linkUnidade = "") {
+  const nome = unidade.nome || "HoraCerta Gestão";
+  const textoDecodificado = `Agende seu horário online na ${nome}: ${linkUnidade}`;
   return {
-    textoDecodificado: decodeURIComponent(texto),
-    whatsapp,
-    instagram,
-    facebook
+    textoDecodificado,
+    whatsapp: `https://api.whatsapp.com/send?text=${encodeURIComponent(textoDecodificado)}`,
+    instagram: "https://www.instagram.com/",
+    facebook: "https://www.facebook.com/"
   };
+}
+
+export function gerarQrFallbackSvg(texto = "", tamanho = 140, cor = "#0f172a") {
+  const corLimpa = /^#[0-9a-fA-F]{6}$/.test(String(cor || "")) ? cor : "#0f172a";
+  const hash = Array.from(String(texto || "HC")).reduce(
+    (acc, ch) => ((acc << 5) - acc + ch.charCodeAt(0)) | 0,
+    0
+  );
+  const seed = Math.abs(hash) || 1;
+  let celulas = "";
+  const grade = 9;
+  const passo = Math.floor((tamanho - 24) / grade);
+
+  for (let r = 0; r < grade; r++) {
+    for (let c = 0; c < grade; c++) {
+      const bit = (seed >> ((r * grade + c) % 24)) & 1;
+      const cantone = (r < 2 && c < 2) || (r < 2 && c >= grade - 2) || (r >= grade - 2 && c < 2);
+      if (cantone || bit === 1) {
+        const x = 12 + c * passo;
+        const y = 12 + r * passo;
+        celulas += `<rect x="${x}" y="${y}" width="${passo - 1}" height="${passo - 1}" rx="2" fill="${corLimpa}"/>`;
+      }
+    }
+  }
+
+  const svg = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${tamanho} ${tamanho}"><rect width="${tamanho}" height="${tamanho}" rx="10" fill="#ffffff"/>${celulas}</svg>`;
+  return `data:image/svg+xml;charset=utf-8,${encodeURIComponent(svg)}`;
+}
+
+export async function gerarQrCodeDataUrl(texto, tamanho = 140, cor = "#0f172a") {
+  const corHex = String(cor || "#0f172a").replace(/^#/, "");
+  const apiUrl = `https://api.qrserver.com/v1/create-qr-code/?size=${tamanho}x${tamanho}&color=${encodeURIComponent(
+    corHex
+  )}&bgcolor=ffffff&data=${encodeURIComponent(String(texto || ""))}`;
+
+  try {
+    const resp = await fetch(apiUrl);
+    if (!resp.ok) return gerarQrFallbackSvg(texto, tamanho, cor);
+    const blob = await resp.blob();
+    return await new Promise((resolve) => {
+      const reader = new FileReader();
+      reader.onloadend = () => resolve(reader.result || gerarQrFallbackSvg(texto, tamanho, cor));
+      reader.onerror = () => resolve(gerarQrFallbackSvg(texto, tamanho, cor));
+      reader.readAsDataURL(blob);
+    });
+  } catch {
+    return gerarQrFallbackSvg(texto, tamanho, cor);
+  }
 }
