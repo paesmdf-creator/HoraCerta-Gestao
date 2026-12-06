@@ -1,5 +1,8 @@
 export function construirUrlBaseUnidade(slug, codigoAtendente = "") {
-  const base = `${window.location.origin}${window.location.pathname}`;
+  const caminhoLimpo = window.location.pathname.endsWith("manifest.webmanifest")
+    ? window.location.pathname.replace(/manifest\.webmanifest$/, "index.html")
+    : window.location.pathname;
+  const base = `${window.location.origin}${caminhoLimpo}`;
   const url = new URL(base);
   if (slug) url.searchParams.set("unidade", String(slug).trim().toLowerCase());
   if (codigoAtendente) url.searchParams.set("atendente", String(codigoAtendente).trim());
