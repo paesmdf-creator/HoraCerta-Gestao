@@ -3,10 +3,7 @@ import { createClient } from "https://cdn.jsdelivr.net/npm/@supabase/supabase-js
 const SUPABASE_URL = "https://blnrlwqazfvtbtqbadnd.supabase.co";
 const SUPABASE_ANON_KEY = "sb_publishable_q2ZR47lLDti-QxcCLsfCtw_guDx1Bsy";
 
-export const supabase =
-  SUPABASE_URL && SUPABASE_ANON_KEY
-    ? createClient(SUPABASE_URL, SUPABASE_ANON_KEY)
-    : null;
+export const supabase = createClient(SUPABASE_URL, SUPABASE_ANON_KEY);
 
 export const PLANOS_HORACERTA = {
   "1_pessoa": {
