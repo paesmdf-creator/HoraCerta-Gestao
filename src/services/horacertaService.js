@@ -54,6 +54,20 @@ function normalizarUnidade(unidade) {
   };
 }
 
+export async function verificarAdminMasterAtivo() {
+  if (!supabase) return { autorizado: false, email: "" };
+  const { data: sessaoData, error: userErr } = await supabase.auth.getUser();
+  const userAuth = sessaoData?.user || null;
+  if (userErr || !userAuth?.email) {
+    return { autorizado: false, email: "" };
+  }
+  const { data: ehMaster, error: rpcErr } = await supabase.rpc("hc_eh_admin_master");
+  if (rpcErr || !ehMaster) {
+    return { autorizado: false, email: userAuth.email };
+  }
+  return { autorizado: true, email: userAuth.email };
+}
+
 export async function buscarUnidadePorSlug(slug) {
   if (!supabase || !slug) return null;
   const slugLimpo = limparTexto(slug, 80).toLowerCase();
@@ -72,6 +86,10 @@ export async function buscarUnidadePorSlug(slug) {
 
 export async function listarUnidadesAdmin() {
   if (!supabase) return [];
+  const check = await verificarAdminMasterAtivo();
+  if (!check.autorizado) {
+    throw new Error("Acesso restrito ao Admin Master autenticado.");
+  }
   const { data, error } = await supabase
     .from("unidades")
     .select("*")
@@ -82,6 +100,11 @@ export async function listarUnidadesAdmin() {
 
 export async function criarUnidadeAdmin(dados) {
   if (!supabase) throw new Error("Supabase não configurado.");
+  const check = await verificarAdminMasterAtivo();
+  if (!check.autorizado) {
+    throw new Error("Acesso restrito ao Admin Master autenticado.");
+  }
+
   const slugLimpo = limparTexto(dados.slug, 80)
     .toLowerCase()
     .normalize("NFD")
@@ -403,7 +426,7 @@ export async function listarInsumos(unidadeId) {
   const { data, error } = await supabase
     .from("insumos")
     .select("*")
-    .eq("loja_id", String(unidadeId))
+    .eq("unidade_id", String(unidadeId))
     .order("nome");
   if (error) throw error;
   return data || [];
@@ -419,7 +442,7 @@ export async function atualizarQuantidadeInsumo(unidadeId, insumoId, novoSaldo) 
     .from("insumos")
     .select("saldo, consumido")
     .eq("id", String(insumoId))
-    .eq("loja_id", String(unidadeId))
+    .eq("unidade_id", String(unidadeId))
     .maybeSingle();
 
   if (erroLeitura) throw erroLeitura;
@@ -436,7 +459,7 @@ export async function atualizarQuantidadeInsumo(unidadeId, insumoId, novoSaldo) 
       atualizado_em: new Date().toISOString()
     })
     .eq("id", String(insumoId))
-    .eq("loja_id", String(unidadeId))
+    .eq("unidade_id", String(unidadeId))
     .select("*")
     .maybeSingle();
   if (error) throw error;
