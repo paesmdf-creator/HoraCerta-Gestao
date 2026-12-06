@@ -1,68 +1,45 @@
-const CACHE_NAME = "horacerta-v8";
-const ASSETS_ESTATICOS = [
+const CACHE_NAME = "horacerta-gestao-v1";
+const ASSETS = [
   "./",
-  "./index.html"
+  "./index.html",
+  "./src/app.js",
+  "./src/config/supabase.js",
+  "./src/services/horacertaService.js",
+  "./src/utils/agenda.js",
+  "./src/utils/branding.js",
+  "./src/utils/divulgacao.js"
 ];
 
 self.addEventListener("install", (event) => {
   event.waitUntil(
-    caches
-      .open(CACHE_NAME)
-      .then((cache) => cache.addAll(ASSETS_ESTATICOS))
-      .catch(() => {})
-      .then(() => self.skipWaiting())
+    caches.open(CACHE_NAME).then((cache) => cache.addAll(ASSETS)).catch(() => {})
   );
+  self.skipWaiting();
 });
 
 self.addEventListener("activate", (event) => {
   event.waitUntil(
-    caches
-      .keys()
-      .then((keys) =>
-        Promise.all(keys.filter((key) => key !== CACHE_NAME).map((key) => caches.delete(key)))
-      )
-      .then(() => self.clients.claim())
+    caches.keys().then((keys) =>
+      Promise.all(keys.filter((k) => k !== CACHE_NAME).map((k) => caches.delete(k)))
+    )
   );
+  self.clients.claim();
 });
 
 self.addEventListener("fetch", (event) => {
   if (event.request.method !== "GET") return;
   const url = new URL(event.request.url);
-
-  if (
-    url.hostname.includes("supabase.co") ||
-    url.pathname.startsWith("/auth/") ||
-    url.pathname.startsWith("/rest/") ||
-    url.pathname.startsWith("/realtime/") ||
-    url.pathname.startsWith("/storage/")
-  ) {
-    return;
-  }
-
-  if (event.request.mode === "navigate" && url.origin === self.location.origin) {
-    event.respondWith(
-      fetch(event.request)
-        .then((resposta) => {
-          if (resposta && resposta.ok) {
-            const clone = resposta.clone();
-            caches.open(CACHE_NAME).then((cache) => cache.put("./index.html", clone)).catch(() => {});
-          }
-          return resposta;
-        })
-        .catch(() => caches.match("./index.html").then((cached) => cached || caches.match("./")))
-    );
-    return;
-  }
+  if (url.hostname.includes("supabase.co")) return;
 
   event.respondWith(
     fetch(event.request)
-      .then((resposta) => {
-        if (resposta && resposta.ok && url.origin === self.location.origin) {
-          const clone = resposta.clone();
+      .then((res) => {
+        if (res && res.status === 200 && url.origin === self.location.origin) {
+          const clone = res.clone();
           caches.open(CACHE_NAME).then((cache) => cache.put(event.request, clone)).catch(() => {});
         }
-        return resposta;
+        return res;
       })
-      .catch(() => caches.match(event.request).then((cached) => cached || caches.match("./index.html")))
+      .catch(() => caches.match(event.request))
   );
 });
