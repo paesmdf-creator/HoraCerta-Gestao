@@ -6,7 +6,6 @@
   <title>HoraCerta Gestão</title>
   <meta id="meta-theme-color" name="theme-color" content="#0f4c5c" />
   <link id="link-favicon" rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' rx='12' fill='%230f4c5c'/%3E%3Ctext x='32' y='42' text-anchor='middle' fill='%23fff' font-size='28' font-family='sans-serif' font-weight='bold'%3EHC%3C/text%3E%3C/svg%3E" />
-  <link id="link-manifest" rel="manifest" href="./manifest.webmanifest" />
   <style>
     :root {
       --cor-primaria: #0f4c5c;
@@ -116,6 +115,29 @@
 
   <main id="app-root"></main>
 
-  <script type="module" src="./scr/app.js"></script>
+  <script type="module">
+    const candidatos = ["./scr/app.js", "./src/app.js", "./app.js"];
+    let carregou = false;
+
+    for (const caminho of candidatos) {
+      try {
+        const resp = await fetch(caminho, { cache: "no-store" });
+        if (!resp.ok) continue;
+        await import(caminho);
+        carregou = true;
+        break;
+      } catch {
+        // Tenta o próximo caminho candidato
+      }
+    }
+
+    if (!carregou) {
+      const root = document.getElementById("app-root");
+      if (root) {
+        root.innerHTML =
+          '<section class="card" style="border-color:#b91c1c;color:#b91c1c;"><strong>Erro de caminho:</strong> não foi possível localizar <code>app.js</code> em <code>./scr/app.js</code>, <code>./src/app.js</code> nem <code>./app.js</code>.</section>';
+      }
+    }
+  </script>
 </body>
 </html>
