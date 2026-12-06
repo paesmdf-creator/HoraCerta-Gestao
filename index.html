@@ -117,15 +117,20 @@
   <main id="app-root"></main>
 
   <script type="module">
-    if ("serviceWorker" in navigator) {
-      const regs = await navigator.serviceWorker.getRegistrations().catch(() => []);
-      for (const reg of regs) {
-        if (!reg.scriptURL.includes("sw.js")) {
-          await reg.unregister().catch(() => {});
+    if (window.location.pathname.endsWith("manifest.webmanifest")) {
+      const qs = window.location.search || "?unidade=demo-divulgacao";
+      window.location.replace(`./index.html${qs}`);
+    } else {
+      if ("serviceWorker" in navigator) {
+        const regs = await navigator.serviceWorker.getRegistrations().catch(() => []);
+        for (const reg of regs) {
+          if (!reg.scriptURL.includes("sw.js")) {
+            await reg.unregister().catch(() => {});
+          }
         }
       }
+      await import(`./src/app.js?v=${Date.now()}`);
     }
-    await import(`./src/app.js?v=${Date.now()}`);
   </script>
 </body>
 </html>
