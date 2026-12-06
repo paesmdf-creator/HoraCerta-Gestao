@@ -1,10 +1,12 @@
 import { createClient } from "https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2/+esm";
 
 const SUPABASE_URL = "https://blnrlwqazfvtbtqbadnd.supabase.co";
-const SUPABASE_ANON_KEY = "SUA_ANON_KEY_AQUI";
+const SUPABASE_ANON_KEY = "SUA_ANON_KEY_DO_PROJETO_blnrlwqazfvtbtqbadnd";
 
 export const supabase =
-  SUPABASE_URL && SUPABASE_ANON_KEY && !SUPABASE_ANON_KEY.includes("SUA_ANON_KEY")
+  SUPABASE_URL &&
+  SUPABASE_ANON_KEY &&
+  !SUPABASE_ANON_KEY.includes("SUA_ANON_KEY_DO_PROJETO")
     ? createClient(SUPABASE_URL, SUPABASE_ANON_KEY)
     : null;
 
