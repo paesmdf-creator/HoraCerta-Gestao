@@ -40,6 +40,11 @@ import {
   validarSenhaFuncionarioUnidade
 } from "./services/horacertaService.js";
 
+if (window.location.pathname.endsWith("manifest.webmanifest")) {
+  const qs = window.location.search || "?unidade=demo-divulgacao";
+  window.location.replace(`./index.html${qs}`);
+}
+
 const params = new URLSearchParams(window.location.search);
 const slugUnidade = (params.get("unidade") || "demo-divulgacao").trim().toLowerCase();
 const codigoAtendenteLink = (params.get("atendente") || "").trim();
