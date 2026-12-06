@@ -1,25 +1,11 @@
-import { createClient } from "https://esm.sh/@supabase/supabase-js@2";
+import { createClient } from "https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2/+esm";
 
-const PARAMETROS_URL = new URLSearchParams(window.location.search);
-
-const SUPABASE_URL =
-  window.__HORACERTA_ENV__?.SUPABASE_URL ||
-  PARAMETROS_URL.get("sb_url") ||
-  "https://mvilkhhjldjiimficdec.supabase.co";
-
-const SUPABASE_PUBLISHABLE_KEY =
-  window.__HORACERTA_ENV__?.SUPABASE_PUBLISHABLE_KEY ||
-  PARAMETROS_URL.get("sb_key") ||
-  "sb_publishable_xwdsFxSCzEtY2cnxPxTL5g_b9Iu3_D2";
+const SUPABASE_URL = "https://blnrlwqazfvtbtqbadnd.supabase.co";
+const SUPABASE_ANON_KEY = "SUA_ANON_KEY_AQUI";
 
 export const supabase =
-  SUPABASE_URL && SUPABASE_PUBLISHABLE_KEY
-    ? createClient(SUPABASE_URL, SUPABASE_PUBLISHABLE_KEY, {
-        auth: {
-          persistSession: true,
-          autoRefreshToken: true
-        }
-      })
+  SUPABASE_URL && SUPABASE_ANON_KEY && !SUPABASE_ANON_KEY.includes("SUA_ANON_KEY")
+    ? createClient(SUPABASE_URL, SUPABASE_ANON_KEY)
     : null;
 
 export const PLANOS_HORACERTA = {
@@ -29,59 +15,45 @@ export const PLANOS_HORACERTA = {
     maxPessoas: 1,
     valorMensal: 49.9,
     permiteEquipe: false,
-    destaque: "Plano Individual",
+    destaque: "Essencial",
     itens: [
-      "Link de agendamento futuro com cálculo automático de tempo e valor",
-      "Planilha de horários com confirmação/recusa e alerta sonoro",
-      "Link e QR Code de retorno direto no WhatsApp"
+      "Agenda online para clientes",
+      "Controle financeiro diário e mensal",
+      "Gestão de insumos e divulgação"
     ]
   },
-  "2_pessoas": {
-    codigo: "2_pessoas",
-    label: "2 pessoas",
-    maxPessoas: 2,
-    valorMensal: 79.9,
-    permiteEquipe: false,
-    destaque: "Plano Dupla",
-    itens: [
-      "Tudo do plano 1 pessoa para até 2 atendimentos simultâneos",
-      "Financeiro diário e mensal com fechamento de caixa",
-      "Identidade visual personalizada da unidade"
-    ]
-  },
-  ate_5_pessoas: {
+  "ate_5_pessoas": {
     codigo: "ate_5_pessoas",
     label: "Até 5 pessoas",
     maxPessoas: 5,
-    valorMensal: 119.9,
+    valorMensal: 99.9,
     permiteEquipe: true,
-    destaque: "Equipe até 5 pessoas",
+    destaque: "Equipe",
     itens: [
-      "Cadastro de funcionários com categorias (Profissional e Caixa)",
-      "Senha individual para acesso por funcionário",
-      "QR Code e link de retorno por profissional"
+      "Tudo do plano individual",
+      "Cadastro de equipe (Profissional e Caixa)",
+      "Senha individual e QR Code por profissional"
     ]
   },
-  ate_12_pessoas: {
+  "ate_12_pessoas": {
     codigo: "ate_12_pessoas",
     label: "Até 12 pessoas",
     maxPessoas: 12,
-    valorMensal: 159.9,
+    valorMensal: 179.9,
     permiteEquipe: true,
-    destaque: "Equipe até 12 pessoas",
+    destaque: "Operação Ampliada",
     itens: [
-      "Tudo do plano até 5 pessoas expandido para até 12 pessoas",
-      "Gestão completa de categorias (Profissional e Caixa) e senhas individuais",
-      "Fechamento de caixa, gráficos e controle de insumos"
+      "Tudo do plano Até 5 pessoas",
+      "Maior capacidade de equipe ativa",
+      "Fechamento de caixa e relatórios completos"
     ]
   }
 };
 
 export function normalizarCodigoPlano(codigo) {
-  const c = String(codigo || "").trim();
-  if (PLANOS_HORACERTA[c]) return c;
-  if (c === "1_a_2") return "1_pessoa";
-  if (c === "ate_5") return "ate_5_pessoas";
-  if (c === "acima_5") return "ate_12_pessoas";
+  const limpo = String(codigo || "").trim().toLowerCase();
+  if (PLANOS_HORACERTA[limpo]) return limpo;
+  if (limpo.includes("12")) return "ate_12_pessoas";
+  if (limpo.includes("5") || limpo.includes("equipe")) return "ate_5_pessoas";
   return "1_pessoa";
 }
