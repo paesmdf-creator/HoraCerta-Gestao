@@ -33,7 +33,7 @@ export function calcularDiasRestantes(dataVencimentoIso) {
 function normalizarUnidade(unidade) {
   if (!unidade) return null;
   const planoCodigo = normalizarCodigoPlano(unidade.plano_faixa);
-  const planoObj = PLANOS_HORACERTA[planoCodigo];
+  const planoObj = PLANOS_HORACERTA[planoCodigo] || PLANOS_HORACERTA["1_pessoa"];
   const ativoFlag = unidade.ativo !== false;
   const diasRestantes = calcularDiasRestantes(unidade.data_vencimento);
   const vencido = typeof diasRestantes === "number" && diasRestantes < 0;
@@ -57,14 +57,17 @@ function normalizarUnidade(unidade) {
 export async function buscarUnidadePorSlug(slug) {
   if (!supabase || !slug) return null;
   const slugLimpo = limparTexto(slug, 80).toLowerCase();
+
   const { data, error } = await supabase
     .from("unidades")
     .select("*")
     .eq("slug", slugLimpo)
     .eq("ativo", true)
-    .single();
+    .limit(1);
+
   if (error) throw error;
-  return normalizarUnidade(data);
+  const linha = Array.isArray(data) ? data[0] : data;
+  return normalizarUnidade(linha || null);
 }
 
 export async function listarUnidadesAdmin() {
@@ -89,7 +92,7 @@ export async function criarUnidadeAdmin(dados) {
   if (!slugLimpo) throw new Error("Slug da unidade inválido.");
 
   const planoCodigo = normalizarCodigoPlano(dados.plano_faixa);
-  const planoObj = PLANOS_HORACERTA[planoCodigo];
+  const planoObj = PLANOS_HORACERTA[planoCodigo] || PLANOS_HORACERTA["1_pessoa"];
 
   const payload = {
     nome: limparTexto(dados.nome, 100),
@@ -109,7 +112,7 @@ export async function criarUnidadeAdmin(dados) {
     .from("unidades")
     .insert(payload)
     .select("*")
-    .single();
+    .maybeSingle();
   if (error) throw error;
   return normalizarUnidade(data);
 }
@@ -139,7 +142,7 @@ export async function atualizarEstilizacaoUnidade(unidadeId, dados) {
   }
   if ("plano_faixa" in dados) {
     const planoCodigo = normalizarCodigoPlano(dados.plano_faixa);
-    const planoObj = PLANOS_HORACERTA[planoCodigo];
+    const planoObj = PLANOS_HORACERTA[planoCodigo] || PLANOS_HORACERTA["1_pessoa"];
     payload.plano_faixa = planoCodigo;
     payload.max_pessoas = planoObj.maxPessoas;
     payload.valor_mensal = planoObj.valorMensal;
@@ -150,7 +153,7 @@ export async function atualizarEstilizacaoUnidade(unidadeId, dados) {
     .update(payload)
     .eq("id", unidadeId)
     .select("*")
-    .single();
+    .maybeSingle();
   if (error) throw error;
   return normalizarUnidade(data);
 }
@@ -212,8 +215,9 @@ export async function inserirProfissionalUnidade(unidadeId, dadosProfissional) {
       unidade_id: unidadeId
     })
     .select("id, nome, categoria, especialidade, codigo_link, ativo, unidade_id")
-    .single();
+    .maybeSingle();
   if (error) throw error;
+  if (!data) throw new Error("Falha ao inserir profissional.");
 
   const { data: okSenha, error: erroSenha } = await supabase.rpc(
     "hc_definir_senha_funcionario",
@@ -264,7 +268,7 @@ export async function atualizarStatusProfissionalUnidade(unidadeId, profissional
     .eq("id", profissionalId)
     .eq("unidade_id", unidadeId)
     .select("id, nome, categoria, especialidade, codigo_link, ativo, unidade_id")
-    .single();
+    .maybeSingle();
   if (error) throw error;
   return data;
 }
@@ -309,7 +313,7 @@ export async function atualizarStatusAgendamentoUnidade(unidadeId, agendamentoId
     .eq("id", agendamentoId)
     .eq("unidade_id", unidadeId)
     .select("*")
-    .single();
+    .maybeSingle();
   if (error) throw error;
   return data;
 }
@@ -416,7 +420,7 @@ export async function atualizarQuantidadeInsumo(unidadeId, insumoId, novoSaldo) 
     .select("saldo, consumido")
     .eq("id", String(insumoId))
     .eq("loja_id", String(unidadeId))
-    .single();
+    .maybeSingle();
 
   if (erroLeitura) throw erroLeitura;
 
@@ -434,7 +438,7 @@ export async function atualizarQuantidadeInsumo(unidadeId, insumoId, novoSaldo) 
     .eq("id", String(insumoId))
     .eq("loja_id", String(unidadeId))
     .select("*")
-    .single();
+    .maybeSingle();
   if (error) throw error;
   return data;
 }
