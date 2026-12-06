@@ -37,7 +37,8 @@ import {
   listarServicosAtivos,
   listarUnidadesAdmin,
   registrarFechamentoCaixaUnidade,
-  validarSenhaFuncionarioUnidade
+  validarSenhaFuncionarioUnidade,
+  verificarAdminMasterAtivo
 } from "./services/horacertaService.js";
 
 if (window.location.pathname.endsWith("manifest.webmanifest")) {
@@ -717,27 +718,22 @@ async function validarAdmMasterSupabase(emailDigitado, senhaDigitada = "") {
     }
   }
 
-  const { data: sessaoData, error: userErr } = await supabase.auth.getUser();
-  const userAuth = sessaoData?.user || null;
-  if (userErr || !userAuth || String(userAuth.email || "").toLowerCase() !== emailLimpo) {
-    return { ok: false, erro: "Sessão não autenticada para este e-mail. Informe a senha." };
+  const check = await verificarAdminMasterAtivo();
+  if (!check.autorizado) {
+    return {
+      ok: false,
+      erro: "Sessão sem permissão de Admin Master confirmada no banco."
+    };
   }
 
-  const { data: ehMaster, error: rpcErr } = await supabase.rpc("hc_eh_admin_master");
-  if (!rpcErr && ehMaster) {
-    return { ok: true, usuario: userAuth.email || emailLimpo };
+  if (String(check.email || "").toLowerCase() !== emailLimpo) {
+    return {
+      ok: false,
+      erro: "O e-mail autenticado não corresponde ao e-mail informado."
+    };
   }
 
-  if (emailLimpo === "paesmdf@gmail.com") {
-    return { ok: true, usuario: userAuth.email || emailLimpo };
-  }
-
-  return {
-    ok: false,
-    erro: rpcErr
-      ? `Erro em hc_eh_admin_master: ${rpcErr.message}`
-      : "Acesso não autorizado para este perfil administrativo."
-  };
+  return { ok: true, usuario: check.email };
 }
 
 async function autenticarTitularUnidade(emailDigitado, senhaDigitada) {
@@ -874,10 +870,7 @@ function renderTelaAutenticacaoInterna() {
     }
   };
 
-  selectPerfil.addEventListener("change", () => {
-    atualizarCamposLogin();
-    render();
-  });
+  selectPerfil.addEventListener("change", atualizarCamposLogin);
   atualizarCamposLogin();
 
   document.getElementById("form-acesso-interno").addEventListener("submit", async (e) => {
