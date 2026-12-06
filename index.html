@@ -116,18 +116,27 @@
   <main id="app-root"></main>
 
   <script type="module">
-    const candidatos = ["./scr/app.js", "./src/app.js", "./app.js"];
+    if ("serviceWorker" in navigator) {
+      const regs = await navigator.serviceWorker.getRegistrations().catch(() => []);
+      for (const reg of regs) {
+        if (!reg.scriptURL.includes("sw.js")) {
+          await reg.unregister().catch(() => {});
+        }
+      }
+    }
+
+    const candidatos = ["./src/app.js", "./scr/app.js", "./app.js"];
     let carregou = false;
 
     for (const caminho of candidatos) {
       try {
-        const resp = await fetch(caminho, { cache: "no-store" });
+        const resp = await fetch(`${caminho}?v=${Date.now()}`, { cache: "no-store" });
         if (!resp.ok) continue;
-        await import(caminho);
+        await import(`${caminho}?v=${Date.now()}`);
         carregou = true;
         break;
       } catch {
-        // Tenta o próximo caminho candidato
+        // Próximo caminho candidato
       }
     }
 
@@ -135,7 +144,7 @@
       const root = document.getElementById("app-root");
       if (root) {
         root.innerHTML =
-          '<section class="card" style="border-color:#b91c1c;color:#b91c1c;"><strong>Erro de caminho:</strong> não foi possível localizar <code>app.js</code> em <code>./scr/app.js</code>, <code>./src/app.js</code> nem <code>./app.js</code>.</section>';
+          '<section class="card" style="border-color:#b91c1c;color:#b91c1c;"><strong>Erro de caminho:</strong> não foi possível carregar <code>app.js</code> em <code>./src/app.js</code>, <code>./scr/app.js</code> nem <code>./app.js</code>.</section>';
       }
     }
   </script>
