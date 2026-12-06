@@ -362,11 +362,11 @@ async function carregarDados(dataAgenda = estado.dataFiltroAgenda) {
       agendamentosMes,
       fechamentosBanco
     ] = await Promise.all([
-      listarServicosAtivos(estado.unidade.id),
-      listarProfissionaisUnidade(estado.unidade.id, true),
-      listarProfissionaisUnidade(estado.unidade.id, false),
-      listarAgendamentosDia(estado.unidade.id, dataAgenda),
-      listarAgendamentosMes(estado.unidade.id, estado.mesFiltroFinanceiro),
+      listarServicosAtivos(estado.unidade.id).catch(() => []),
+      listarProfissionaisUnidade(estado.unidade.id, true).catch(() => []),
+      listarProfissionaisUnidade(estado.unidade.id, false).catch(() => []),
+      listarAgendamentosDia(estado.unidade.id, dataAgenda).catch(() => []),
+      listarAgendamentosMes(estado.unidade.id, estado.mesFiltroFinanceiro).catch(() => []),
       listarFechamentosCaixaUnidade(estado.unidade.id).catch(() => [])
     ]);
 
@@ -380,7 +380,7 @@ async function carregarDados(dataAgenda = estado.dataFiltroAgenda) {
     estado.agendamentosClienteDia =
       estado.dataAgendamentoCliente === dataAgenda
         ? estado.agendamentos
-        : await listarAgendamentosDia(estado.unidade.id, estado.dataAgendamentoCliente);
+        : await listarAgendamentosDia(estado.unidade.id, estado.dataAgendamentoCliente).catch(() => []);
 
     await prepararQrCodesVisiveis();
     assinarRealtimeAgendamentos(estado.unidade.id);
@@ -676,27 +676,56 @@ function renderVisaoCliente() {
 }
 
 async function validarAdmMasterSupabase(emailDigitado, senhaDigitada = "") {
-  if (!supabase || !emailDigitado) return null;
+  if (!supabase || !emailDigitado) {
+    return { ok: false, erro: "Informe o e-mail do Admin Master." };
+  }
   const emailLimpo = String(emailDigitado).trim().toLowerCase();
-  if (!emailLimpo) return null;
+  const senhaLimpa = String(senhaDigitada || "").trim();
 
-  if (senhaDigitada) {
-    await supabase.auth.signInWithPassword({
+  if (senhaLimpa) {
+    const { error: loginErr } = await supabase.auth.signInWithPassword({
       email: emailLimpo,
-      password: String(senhaDigitada).trim()
+      password: senhaLimpa
     });
+    if (loginErr) {
+      return {
+        ok: false,
+        erro: `Falha no login Supabase Auth: ${loginErr.message}`
+      };
+    }
   }
 
-  const { data: sessaoData } = await supabase.auth.getUser();
+  const { data: sessaoData, error: userErr } = await supabase.auth.getUser();
   const userAuth = sessaoData?.user || null;
-  if (!userAuth || String(userAuth.email || "").toLowerCase() !== emailLimpo) {
-    return null;
+  if (userErr || !userAuth) {
+    return {
+      ok: false,
+      erro: "Nenhuma sessão ativa encontrada no Supabase Auth. Informe a senha."
+    };
   }
 
-  const { data: ehMaster, error } = await supabase.rpc("hc_eh_admin_master");
-  if (error || !ehMaster) return null;
+  if (String(userAuth.email || "").toLowerCase() !== emailLimpo) {
+    return {
+      ok: false,
+      erro: `Sessão ativa pertence a ${userAuth.email}, diferente de ${emailLimpo}.`
+    };
+  }
 
-  return userAuth.email || emailLimpo;
+  const { data: ehMaster, error: rpcErr } = await supabase.rpc("hc_eh_admin_master");
+  if (rpcErr) {
+    return {
+      ok: false,
+      erro: `Erro ao verificar permissão Admin Master (hc_eh_admin_master): ${rpcErr.message}`
+    };
+  }
+  if (!ehMaster) {
+    return {
+      ok: false,
+      erro: `A conta ${userAuth.email} autenticou, mas não está autorizada como Admin Master.`
+    };
+  }
+
+  return { ok: true, usuario: userAuth.email || emailLimpo };
 }
 
 async function autenticarTitularUnidade(emailDigitado, senhaDigitada) {
@@ -708,13 +737,6 @@ async function autenticarTitularUnidade(emailDigitado, senhaDigitada) {
     return { ok: false, erro: "Informe um e-mail válido do titular da unidade." };
   }
 
-  if (emailTitularUnidade && emailLimpo !== emailTitularUnidade) {
-    return {
-      ok: false,
-      erro: "E-mail não corresponde ao titular cadastrado para esta unidade."
-    };
-  }
-
   if (supabase && senhaLimpa) {
     const { data, error } = await supabase.auth.signInWithPassword({
       email: emailLimpo,
@@ -724,10 +746,15 @@ async function autenticarTitularUnidade(emailDigitado, senhaDigitada) {
     if (!error && data?.user) {
       const emailAuth = String(data.user.email || emailLimpo).toLowerCase();
       if (emailTitularUnidade && emailAuth !== emailTitularUnidade) {
-        return {
-          ok: false,
-          erro: "Esta conta autenticada não pertence ao titular desta unidade."
-        };
+        const { data: ehMaster } = await supabase
+          .rpc("hc_eh_admin_master")
+          .catch(() => ({ data: false }));
+        if (!ehMaster) {
+          return {
+            ok: false,
+            erro: `Conta ${emailAuth} autenticada, mas não corresponde ao titular (${emailTitularUnidade}) desta unidade.`
+          };
+        }
       }
       return { ok: true, usuario: data.user.email || emailLimpo };
     }
@@ -735,7 +762,7 @@ async function autenticarTitularUnidade(emailDigitado, senhaDigitada) {
     if (error && !estado.unidade.e_divulgacao) {
       return {
         ok: false,
-        erro: "E-mail ou senha do titular inválidos no Supabase Auth."
+        erro: `Falha no login do titular: ${error.message}`
       };
     }
   }
@@ -746,7 +773,7 @@ async function autenticarTitularUnidade(emailDigitado, senhaDigitada) {
 
   return {
     ok: false,
-    erro: "Informe a senha da conta do titular para autenticar no Supabase Auth."
+    erro: "Informe a senha da conta para autenticar no Supabase Auth."
   };
 }
 
@@ -816,6 +843,7 @@ function renderTelaAutenticacaoInterna() {
   const inputCred = document.getElementById("login-credencial");
 
   const atualizarCamposLogin = () => {
+    estado.erroLogin = "";
     const perfil = selectPerfil.value;
     if (perfil === "funcionario") {
       campoFunc.classList.remove("oculto");
@@ -850,7 +878,10 @@ function renderTelaAutenticacaoInterna() {
     }
   };
 
-  selectPerfil.addEventListener("change", atualizarCamposLogin);
+  selectPerfil.addEventListener("change", () => {
+    atualizarCamposLogin();
+    render();
+  });
   atualizarCamposLogin();
 
   document.getElementById("form-acesso-interno").addEventListener("submit", async (e) => {
@@ -861,11 +892,11 @@ function renderTelaAutenticacaoInterna() {
     estado.erroLogin = "";
 
     if (perfil === "adm") {
-      const emailValidado = await validarAdmMasterSupabase(emailInput, credencial);
-      if (emailValidado) {
+      const resAdm = await validarAdmMasterSupabase(emailInput, credencial);
+      if (resAdm.ok) {
         estado.nivelAcesso = "adm";
         estado.categoriaFuncionario = "";
-        estado.usuarioAutenticado = emailValidado;
+        estado.usuarioAutenticado = resAdm.usuario;
         estado.funcionarioLogado = null;
         estado.abaInterna = "planos";
         try {
@@ -877,7 +908,7 @@ function renderTelaAutenticacaoInterna() {
         render();
         return;
       }
-      estado.erroLogin = "Acesso não autorizado para este perfil administrativo.";
+      estado.erroLogin = resAdm.erro || "Acesso não autorizado para este perfil administrativo.";
       render();
       return;
     }
@@ -936,6 +967,7 @@ function renderTelaAutenticacaoInterna() {
     }
   });
 }
+
 function renderGraficoBarrasSvg(titulo, itens) {
   const maxValor = Math.max(...itens.map((i) => i.valor), 100);
   const larguraBarra = 46;
@@ -2019,7 +2051,7 @@ function renderVisaoInterna() {
           ativo: true
         });
         estado.unidadesAdmin = await listarUnidadesAdmin();
-        estado.avisoSistema = `Unidade "${criada.nome}" (${criada.slug}) criada e vinculada a ${criada.email_titular}.`;
+        estado.avisoSistema = `Unidade "${criada?.nome || nome}" criada com sucesso.`;
       } catch (err) {
         estado.avisoSistema = `Erro ao criar unidade: ${err.message}`;
       }
@@ -2030,10 +2062,8 @@ function renderVisaoInterna() {
   document.querySelectorAll(".btn-definir-plano").forEach((btn) => {
     btn.addEventListener("click", async () => {
       if (!temAcessoAdm()) return;
-      const codigoPlano = btn.dataset.plano;
-      const planoObj = PLANOS_HORACERTA[codigoPlano];
-      if (!planoObj) return;
-
+      const planoCodigo = normalizarCodigoPlano(btn.dataset.plano);
+      const planoObj = PLANOS_HORACERTA[planoCodigo] || PLANOS_HORACERTA["1_pessoa"];
       try {
         const atualizada = await atualizarEstilizacaoUnidade(estado.unidade.id, {
           plano_faixa: planoObj.codigo,
@@ -2042,12 +2072,15 @@ function renderVisaoInterna() {
         });
         estado.unidade = {
           ...estado.unidade,
-          ...(atualizada || {})
+          ...(atualizada || {}),
+          plano_faixa: planoObj.codigo,
+          max_pessoas: planoObj.maxPessoas,
+          valor_mensal: planoObj.valorMensal
         };
         estado.unidadesAdmin = await listarUnidadesAdmin();
-        estado.avisoSistema = `Plano "${planoObj.label}" (${formatarMoeda(planoObj.valorMensal)}/mês) aplicado à unidade.`;
+        estado.avisoSistema = `Plano "${planoObj.label}" aplicado na unidade.`;
       } catch (err) {
-        estado.avisoSistema = `Erro ao atualizar plano: ${err.message}`;
+        estado.avisoSistema = `Erro ao aplicar plano: ${err.message}`;
       }
       render();
     });
@@ -2057,15 +2090,14 @@ function renderVisaoInterna() {
     btn.addEventListener("click", async () => {
       if (!exigirAssinaturaAtiva()) return;
       const id = btn.dataset.id;
-      const atual = Number(btn.dataset.qtd);
-      if (atual <= 0) return;
+      const saldoAtual = Number(btn.dataset.qtd || 0);
+      if (saldoAtual <= 0) return;
       try {
-        const atualizado = await atualizarQuantidadeInsumo(estado.unidade.id, id, atual - 1);
-        estado.insumos = estado.insumos.map((item) =>
-          String(item.id) === String(id) ? atualizado : item
-        );
+        await atualizarQuantidadeInsumo(estado.unidade.id, id, saldoAtual - 1);
+        estado.insumos = await listarInsumos(estado.unidade.id);
+        estado.avisoSistema = "Insumo atualizado (-1).";
       } catch (err) {
-        estado.avisoSistema = `Erro ao baixar insumo: ${err.message}`;
+        estado.avisoSistema = `Erro ao atualizar insumo: ${err.message}`;
       }
       render();
     });
@@ -2073,6 +2105,7 @@ function renderVisaoInterna() {
 }
 
 function render() {
+  if (!root) return;
   if (estado.modoInterno) {
     renderVisaoInterna();
   } else {
