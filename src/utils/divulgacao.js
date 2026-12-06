@@ -63,22 +63,5 @@ export function gerarQrFallbackSvg(texto = "", tamanho = 140, cor = "#0f172a") {
 }
 
 export async function gerarQrCodeDataUrl(texto, tamanho = 140, cor = "#0f172a") {
-  const corHex = String(cor || "#0f172a").replace(/^#/, "");
-  const apiUrl = `https://api.qrserver.com/v1/create-qr-code/?size=${tamanho}x${tamanho}&color=${encodeURIComponent(
-    corHex
-  )}&bgcolor=ffffff&data=${encodeURIComponent(String(texto || ""))}`;
-
-  try {
-    const resp = await fetch(apiUrl);
-    if (!resp.ok) return gerarQrFallbackSvg(texto, tamanho, cor);
-    const blob = await resp.blob();
-    return await new Promise((resolve) => {
-      const reader = new FileReader();
-      reader.onloadend = () => resolve(reader.result || gerarQrFallbackSvg(texto, tamanho, cor));
-      reader.onerror = () => resolve(gerarQrFallbackSvg(texto, tamanho, cor));
-      reader.readAsDataURL(blob);
-    });
-  } catch {
-    return gerarQrFallbackSvg(texto, tamanho, cor);
-  }
+  return gerarQrFallbackSvg(texto, tamanho, cor);
 }
