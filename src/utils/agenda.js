@@ -1,119 +1,90 @@
-export function calcularTotaisServicos(servicosSelecionados = []) {
-  const lista = Array.isArray(servicosSelecionados) ? servicosSelecionados : [];
-  const duracaoTotalMinutos = lista.reduce((acc, item) => {
-    const dur = Number(item?.duracao_minutos);
-    return acc + (Number.isFinite(dur) && dur > 0 ? dur : 0);
-  }, 0);
-  const valorTotal = lista.reduce((acc, item) => {
-    const val = Number(item?.valor);
-    return acc + (Number.isFinite(val) && val >= 0 ? val : 0);
-  }, 0);
-  const resumo = lista
-    .map((item) => String(item?.nome || "").trim())
-    .filter(Boolean)
-    .join(", ");
-
-  return {
-    duracaoTotalMinutos,
-    valorTotal: Number(valorTotal.toFixed(2)),
-    resumo
-  };
-}
-
-export function obterDataLocalIso(dataRef = new Date()) {
-  const base = dataRef instanceof Date ? dataRef : new Date(dataRef);
-  const valida = Number.isNaN(base.getTime()) ? new Date() : base;
-  const d = new Date(valida.getTime() - valida.getTimezoneOffset() * 60000);
-  return d.toISOString().slice(0, 10);
-}
-
-export function criarDataLocalComHora(dataIso, horaStr = "08:00") {
-  const partesData = String(dataIso || "").split("-").map(Number);
-  const ano = Number.isFinite(partesData[0]) && partesData[0] > 1900 ? partesData[0] : new Date().getFullYear();
-  const mes = Number.isFinite(partesData[1]) && partesData[1] >= 1 && partesData[1] <= 12 ? partesData[1] : 1;
-  const dia = Number.isFinite(partesData[2]) && partesData[2] >= 1 && partesData[2] <= 31 ? partesData[2] : 1;
-
-  const partesHora = String(horaStr || "08:00").split(":").map(Number);
-  const hh = Number.isFinite(partesHora[0]) && partesHora[0] >= 0 && partesHora[0] <= 23 ? partesHora[0] : 8;
-  const mm = Number.isFinite(partesHora[1]) && partesHora[1] >= 0 && partesHora[1] <= 59 ? partesHora[1] : 0;
-
-  return new Date(ano, mes - 1, dia, hh, mm, 0, 0);
+export function obterDataLocalIso(data = new Date()) {
+  const d = data instanceof Date ? data : new Date(data);
+  if (Number.isNaN(d.getTime())) {
+    const hoje = new Date();
+    const ano = hoje.getFullYear();
+    const mes = String(hoje.getMonth() + 1).padStart(2, "0");
+    const dia = String(hoje.getDate()).padStart(2, "0");
+    return `${ano}-${mes}-${dia}`;
+  }
+  const ano = d.getFullYear();
+  const mes = String(d.getMonth() + 1).padStart(2, "0");
+  const dia = String(d.getDate()).padStart(2, "0");
+  return `${ano}-${mes}-${dia}`;
 }
 
 export function obterLimitesDiaIso(dataIso) {
-  const inicioLocal = criarDataLocalComHora(dataIso, "00:00");
-  const fimLocal = new Date(
-    criarDataLocalComHora(dataIso, "23:59").getTime() + 59999
-  );
+  const base = /^\d{4}-\d{2}-\d{2}$/.test(String(dataIso || ""))
+    ? String(dataIso)
+    : obterDataLocalIso(new Date());
+  const inicio = new Date(`${base}T00:00:00`);
+  const fim = new Date(`${base}T23:59:59.999`);
   return {
-    inicioIso: inicioLocal.toISOString(),
-    fimIso: fimLocal.toISOString()
+    inicioIso: inicio.toISOString(),
+    fimIso: fim.toISOString()
   };
 }
 
 export function obterLimitesMesIso(anoMes) {
-  const partes = String(anoMes || "").split("-").map(Number);
-  const hoje = new Date();
-  const ano = Number.isFinite(partes[0]) && partes[0] > 1900 ? partes[0] : hoje.getFullYear();
-  const mes = Number.isFinite(partes[1]) && partes[1] >= 1 && partes[1] <= 12 ? partes[1] : hoje.getMonth() + 1;
-
-  const ultimoDia = new Date(ano, mes, 0).getDate();
-  const dataInicial = `${ano}-${String(mes).padStart(2, "0")}-01`;
-  const dataFinal = `${ano}-${String(mes).padStart(2, "0")}-${String(ultimoDia).padStart(2, "0")}`;
-
+  const limpo = /^\d{4}-\d{2}$/.test(String(anoMes || ""))
+    ? String(anoMes)
+    : obterDataLocalIso(new Date()).slice(0, 7);
+  const [anoStr, mesStr] = limpo.split("-");
+  const ano = Number(anoStr);
+  const mes = Number(mesStr);
+  const inicio = new Date(ano, mes - 1, 1, 0, 0, 0, 0);
+  const fim = new Date(ano, mes, 0, 23, 59, 59, 999);
   return {
-    inicioIso: criarDataLocalComHora(dataInicial, "00:00").toISOString(),
-    fimIso: new Date(criarDataLocalComHora(dataFinal, "23:59").getTime() + 59999).toISOString()
+    inicioIso: inicio.toISOString(),
+    fimIso: fim.toISOString()
   };
 }
 
 export function gerarBlocos30Min(dataIso, horaInicio = 8, horaFim = 20) {
+  const baseData = /^\d{4}-\d{2}-\d{2}$/.test(String(dataIso || ""))
+    ? String(dataIso)
+    : obterDataLocalIso(new Date());
+  const [ano, mes, dia] = baseData.split("-").map(Number);
   const blocos = [];
-  const hIni = Math.max(0, Math.min(23, Number(horaInicio) || 8));
-  const hFim = Math.max(hIni + 1, Math.min(24, Number(horaFim) || 20));
-  const hojeIso = obterDataLocalIso(new Date());
-  const ehHoje = String(dataIso || "").trim() === hojeIso;
-  const agoraMs = Date.now();
 
-  for (let h = hIni; h < hFim; h++) {
+  for (let h = horaInicio; h < horaFim; h++) {
     for (const min of [0, 30]) {
-      const hh = String(h).padStart(2, "0");
-      const mm = String(min).padStart(2, "0");
-      const horaFormatada = `${hh}:${mm}`;
-      const dataLocal = criarDataLocalComHora(dataIso, horaFormatada);
-      if (ehHoje && dataLocal.getTime() < agoraMs) {
-        continue;
-      }
+      const dt = new Date(ano, mes - 1, dia, h, min, 0, 0);
+      const horaFormatada = `${String(h).padStart(2, "0")}:${String(min).padStart(2, "0")}`;
       blocos.push({
         hora: horaFormatada,
-        iso: dataLocal.toISOString()
+        iso: dt.toISOString()
       });
     }
   }
   return blocos;
 }
 
-export function horarioOcupado(inicioIso, duracaoMinutos, agendamentosExistentes = []) {
-  const novoInicio = new Date(inicioIso).getTime();
-  if (Number.isNaN(novoInicio)) return true;
+export function calcularTotaisServicos(servicos = []) {
+  return servicos.reduce(
+    (acc, srv) => ({
+      duracaoTotalMinutos: acc.duracaoTotalMinutos + Number(srv.duracao_minutos || 0),
+      valorTotal: acc.valorTotal + Number(srv.valor || 0)
+    }),
+    { duracaoTotalMinutos: 0, valorTotal: 0 }
+  );
+}
 
-  const durLimpa = Number(duracaoMinutos);
-  const duracaoEfetiva = Number.isFinite(durLimpa) && durLimpa > 0 ? durLimpa : 30;
-  const novoFim = novoInicio + duracaoEfetiva * 60000;
-  const lista = Array.isArray(agendamentosExistentes) ? agendamentosExistentes : [];
+export function horarioOcupado(inicioIso, duracaoMinutos, agendamentos = []) {
+  const inicioNovo = new Date(inicioIso).getTime();
+  if (Number.isNaN(inicioNovo)) return false;
+  const duracaoNovoMs = Math.max(15, Number(duracaoMinutos || 30)) * 60000;
+  const fimNovo = inicioNovo + duracaoNovoMs;
 
-  return lista.some((ag) => {
-    if (!ag?.data_hora_inicio || ag.status_interno === "cancelado") return false;
-    const ini = new Date(ag.data_hora_inicio).getTime();
-    if (Number.isNaN(ini)) return false;
-
-    const durAg = Number(ag.duracao_total_minutos);
-    const fim = ag.data_hora_fim
-      ? new Date(ag.data_hora_fim).getTime()
-      : ini + (Number.isFinite(durAg) && durAg > 0 ? durAg : 30) * 60000;
-
-    if (Number.isNaN(fim)) return false;
-    return novoInicio < fim && novoFim > ini;
+  return (agendamentos || []).some((ag) => {
+    const status = String(ag.status_interno || "").toLowerCase();
+    if (status === "cancelado") return false;
+    const inicioExistente = new Date(ag.data_hora_inicio).getTime();
+    if (Number.isNaN(inicioExistente)) return false;
+    const duracaoExistenteMs =
+      Math.max(15, Number(ag.duracao_total_minutos || ag.duracao_minutos || 30)) * 60000;
+    const fimExistente = inicioExistente + duracaoExistenteMs;
+    return inicioNovo < fimExistente && fimNovo > inicioExistente;
   });
 }
 
@@ -122,22 +93,17 @@ export function tocarAlertaSolicitacao() {
     const AudioCtx = window.AudioContext || window.webkitAudioContext;
     if (!AudioCtx) return;
     const ctx = new AudioCtx();
-    const agora = ctx.currentTime;
-
-    [880, 1174.66].forEach((freq, i) => {
-      const osc = ctx.createOscillator();
-      const gain = ctx.createGain();
-      osc.type = "sine";
-      osc.frequency.setValueAtTime(freq, agora + i * 0.16);
-      gain.gain.setValueAtTime(0.001, agora + i * 0.16);
-      gain.gain.exponentialRampToValueAtTime(0.2, agora + i * 0.16 + 0.03);
-      gain.gain.exponentialRampToValueAtTime(0.001, agora + i * 0.16 + 0.28);
-      osc.connect(gain);
-      gain.connect(ctx.destination);
-      osc.start(agora + i * 0.16);
-      osc.stop(agora + i * 0.16 + 0.3);
-    });
+    const osc = ctx.createOscillator();
+    const gain = ctx.createGain();
+    osc.type = "sine";
+    osc.frequency.setValueAtTime(880, ctx.currentTime);
+    gain.gain.setValueAtTime(0.08, ctx.currentTime);
+    osc.connect(gain);
+    gain.connect(ctx.destination);
+    osc.start();
+    osc.stop(ctx.currentTime + 0.18);
+    setTimeout(() => ctx.close().catch(() => {}), 250);
   } catch {
-    // Ignora bloqueio de áudio antes de interação do usuário
+    // Ignora bloqueio de áudio automático pelo navegador
   }
 }
