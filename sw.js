@@ -1,9 +1,7 @@
 const CACHE_NAME = "horacerta-v8";
 const ASSETS_ESTATICOS = [
   "./",
-  "./index.html",
-  "./scr/app.js",
-  "./manifest.webmanifest"
+  "./index.html"
 ];
 
 self.addEventListener("install", (event) => {
