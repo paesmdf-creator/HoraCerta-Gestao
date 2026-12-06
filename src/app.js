@@ -125,6 +125,26 @@ function escaparHtml(valor) {
     .replace(/'/g, "&#39;");
 }
 
+function formatarErroDetalhado(err) {
+  if (!err) return "Erro desconhecido.";
+  const msg =
+    err.message ||
+    err.error_description ||
+    err.details ||
+    err.hint ||
+    "";
+  const code = err.code || err.status || "";
+  if (msg) {
+    return code ? `[${code}] ${msg}` : String(msg);
+  }
+  try {
+    const serializado = JSON.stringify(err);
+    return serializado && serializado !== "{}" ? serializado : String(err);
+  } catch {
+    return String(err);
+  }
+}
+
 function temAcessoAdm() {
   return estado.nivelAcesso === "adm" && Boolean(estado.usuarioAutenticado);
 }
@@ -387,7 +407,7 @@ async function carregarDados(dataAgenda = estado.dataFiltroAgenda) {
   } catch (err) {
     console.error("Erro ao carregar dados:", err);
     aplicarTemaUnidade(estado.unidade);
-    estado.erroConexao = `Erro ao carregar dados: ${err.message || err}`;
+    estado.erroConexao = `Erro ao carregar dados: ${formatarErroDetalhado(err)}`;
   }
 
   render();
@@ -666,7 +686,7 @@ function renderVisaoCliente() {
       if (msgEl) msgEl.textContent = "Solicitação enviada para confirmação.";
     } catch (err) {
       const msgEl = document.getElementById("msg-cliente");
-      if (msgEl) msgEl.textContent = `Falha ao enviar: ${err.message}`;
+      if (msgEl) msgEl.textContent = `Falha ao enviar: ${formatarErroDetalhado(err)}`;
     } finally {
       estado.salvando = false;
       const btnAtual = document.getElementById("btn-enviar-solic");
@@ -933,7 +953,7 @@ function renderTelaAutenticacaoInterna() {
       await prepararQrCodesVisiveis();
       render();
     } catch (err) {
-      estado.erroLogin = `Erro ao validar acesso: ${err.message}`;
+      estado.erroLogin = `Erro ao validar acesso: ${formatarErroDetalhado(err)}`;
       render();
     }
   });
@@ -1669,7 +1689,7 @@ function renderVisaoInterna() {
           await prepararQrCodesVisiveis();
         }
       } catch (err) {
-        estado.avisoSistema = `Erro ao carregar aba: ${err.message}`;
+        estado.avisoSistema = `Erro ao carregar aba: ${formatarErroDetalhado(err)}`;
       }
       render();
     });
@@ -1713,7 +1733,7 @@ function renderVisaoInterna() {
       try {
         estado.agendamentos = await listarAgendamentosDia(estado.unidade.id, estado.dataFiltroAgenda);
       } catch (err) {
-        estado.avisoSistema = `Erro ao filtrar agenda: ${err.message}`;
+        estado.avisoSistema = `Erro ao filtrar agenda: ${formatarErroDetalhado(err)}`;
       }
       render();
     });
@@ -1732,7 +1752,7 @@ function renderVisaoInterna() {
           listarAgendamentosMes(estado.unidade.id, estado.mesFiltroFinanceiro)
         ]);
       } catch (err) {
-        estado.avisoSistema = `Erro ao atualizar status: ${err.message}`;
+        estado.avisoSistema = `Erro ao atualizar status: ${formatarErroDetalhado(err)}`;
       }
       render();
     });
@@ -1793,7 +1813,7 @@ function renderVisaoInterna() {
         ]);
         await prepararQrCodesVisiveis();
       } catch (err) {
-        estado.avisoSistema = `Erro ao cadastrar funcionário: ${err.message}`;
+        estado.avisoSistema = `Erro ao cadastrar funcionário: ${formatarErroDetalhado(err)}`;
       }
       render();
     });
@@ -1814,7 +1834,7 @@ function renderVisaoInterna() {
         await definirSenhaFuncionarioUnidade(estado.unidade.id, id, novaSenha);
         estado.avisoSistema = "Senha individual atualizada com hash no banco.";
       } catch (err) {
-        estado.avisoSistema = `Erro ao atualizar senha: ${err.message}`;
+        estado.avisoSistema = `Erro ao atualizar senha: ${formatarErroDetalhado(err)}`;
       }
       render();
     });
@@ -1848,7 +1868,7 @@ function renderVisaoInterna() {
           listarProfissionaisUnidade(estado.unidade.id, false)
         ]);
       } catch (err) {
-        estado.avisoSistema = `Erro ao alterar status: ${err.message}`;
+        estado.avisoSistema = `Erro ao alterar status: ${formatarErroDetalhado(err)}`;
       }
       render();
     });
@@ -1864,7 +1884,7 @@ function renderVisaoInterna() {
           estado.mesFiltroFinanceiro
         );
       } catch (err) {
-        estado.avisoSistema = `Erro ao carregar mês financeiro: ${err.message}`;
+        estado.avisoSistema = `Erro ao carregar mês financeiro: ${formatarErroDetalhado(err)}`;
       }
       render();
     });
@@ -1897,7 +1917,7 @@ function renderVisaoInterna() {
         estado.fechamentosCaixa = await listarFechamentosCaixaUnidade(estado.unidade.id);
         estado.avisoSistema = `Fechamento de caixa registrado no Supabase para ${estado.dataFiltroAgenda}: ${formatarMoeda(totalDiaConcluido)}.`;
       } catch (err) {
-        estado.avisoSistema = `Erro ao registrar fechamento no Supabase: ${err.message}`;
+        estado.avisoSistema = `Erro ao registrar fechamento no Supabase: ${formatarErroDetalhado(err)}`;
       }
       render();
     });
@@ -1945,7 +1965,7 @@ function renderVisaoInterna() {
         await prepararQrCodesVisiveis();
         estado.avisoSistema = "Identidade, cores e logo salvos e travados com sucesso.";
       } catch (err) {
-        estado.avisoSistema = `Erro ao salvar estilo: ${err.message}`;
+        estado.avisoSistema = `Erro ao salvar estilo: ${formatarErroDetalhado(err)}`;
       }
       render();
     });
@@ -1964,7 +1984,7 @@ function renderVisaoInterna() {
         };
         estado.avisoSistema = "Estilo destravado para nova personalização.";
       } catch (err) {
-        estado.avisoSistema = `Erro ao destravar estilo: ${err.message}`;
+        estado.avisoSistema = `Erro ao destravar estilo: ${formatarErroDetalhado(err)}`;
       }
       render();
     });
@@ -1993,7 +2013,7 @@ function renderVisaoInterna() {
         estado.unidadesAdmin = await listarUnidadesAdmin();
         estado.avisoSistema = `Assinatura da unidade atualizada (Status: ${estado.unidade.status_assinatura}, Vencimento: ${estado.unidade.data_vencimento || "não definido"}).`;
       } catch (err) {
-        estado.avisoSistema = `Erro ao salvar assinatura: ${err.message}`;
+        estado.avisoSistema = `Erro ao salvar assinatura: ${formatarErroDetalhado(err)}`;
       }
       render();
     });
@@ -2024,7 +2044,7 @@ function renderVisaoInterna() {
         estado.unidadesAdmin = await listarUnidadesAdmin();
         estado.avisoSistema = `Unidade "${criada?.nome || nome}" criada com sucesso.`;
       } catch (err) {
-        estado.avisoSistema = `Erro ao criar unidade: ${err.message}`;
+        estado.avisoSistema = `Erro ao criar unidade: ${formatarErroDetalhado(err)}`;
       }
       render();
     });
@@ -2051,7 +2071,7 @@ function renderVisaoInterna() {
         estado.unidadesAdmin = await listarUnidadesAdmin();
         estado.avisoSistema = `Plano "${planoObj.label}" aplicado na unidade.`;
       } catch (err) {
-        estado.avisoSistema = `Erro ao aplicar plano: ${err.message}`;
+        estado.avisoSistema = `Erro ao aplicar plano: ${formatarErroDetalhado(err)}`;
       }
       render();
     });
@@ -2068,7 +2088,7 @@ function renderVisaoInterna() {
         estado.insumos = await listarInsumos(estado.unidade.id);
         estado.avisoSistema = "Insumo atualizado (-1).";
       } catch (err) {
-        estado.avisoSistema = `Erro ao atualizar insumo: ${err.message}`;
+        estado.avisoSistema = `Erro ao atualizar insumo: ${formatarErroDetalhado(err)}`;
       }
       render();
     });
