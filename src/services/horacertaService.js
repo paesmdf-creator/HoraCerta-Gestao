@@ -222,8 +222,8 @@ export async function inserirProfissionalUnidade(unidadeId, dadosProfissional) {
   const { data: okSenha, error: erroSenha } = await supabase.rpc(
     "hc_definir_senha_funcionario",
     {
-      p_unidade_id: unidadeId,
-      p_profissional_id: data.id,
+      p_unidade_id: String(unidadeId),
+      p_profissional_id: String(data.id),
       p_nova_senha: senhaLimpa
     }
   );
@@ -239,8 +239,8 @@ export async function definirSenhaFuncionarioUnidade(unidadeId, profissionalId, 
   if (!senhaLimpa) throw new Error("Informe a nova senha.");
 
   const { data, error } = await supabase.rpc("hc_definir_senha_funcionario", {
-    p_unidade_id: unidadeId,
-    p_profissional_id: profissionalId,
+    p_unidade_id: String(unidadeId),
+    p_profissional_id: String(profissionalId),
     p_nova_senha: senhaLimpa
   });
   if (error) throw error;
@@ -251,8 +251,8 @@ export async function definirSenhaFuncionarioUnidade(unidadeId, profissionalId, 
 export async function validarSenhaFuncionarioUnidade(unidadeId, profissionalId, senha) {
   exigirUnidadeValida(unidadeId);
   const { data, error } = await supabase.rpc("hc_validar_senha_funcionario", {
-    p_unidade_id: unidadeId,
-    p_profissional_id: profissionalId,
+    p_unidade_id: String(unidadeId),
+    p_profissional_id: String(profissionalId),
     p_senha: String(senha || "")
   });
   if (error) throw error;
@@ -329,8 +329,8 @@ export async function criarSolicitacaoCliente(unidadeId, payload) {
   const servicosIds = Array.isArray(payload.servicos_ids) ? payload.servicos_ids : [];
 
   const { data, error } = await supabase.rpc("hc_criar_solicitacao_cliente", {
-    p_unidade_id: unidadeId,
-    p_profissional_id: payload.profissional_id || null,
+    p_unidade_id: String(unidadeId),
+    p_profissional_id: payload.profissional_id ? String(payload.profissional_id) : null,
     p_cliente_nome: limparTexto(payload.cliente_nome, 120),
     p_cliente_contato: payload.cliente_contato
       ? limparTexto(payload.cliente_contato, 60)
